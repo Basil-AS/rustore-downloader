@@ -21,3 +21,20 @@
 @media(max-width:900px){.family-bar{gap:12px;flex-wrap:wrap;padding:12px 0}.family-stores{order:3;flex:1 1 100%;justify-content:stretch}.family-stores a{flex:1;text-align:center}.family-tools{margin-left:auto}.results-grid,.results{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){.family-header{padding:0 12px}.family-brand span{font-size:15px}.family-brand{gap:6px}.family-brand svg{width:28px;height:28px}.family-tools{gap:5px}.family-btn{padding:7px 9px;font-size:12px}.family-stores a{padding:7px 5px;font-size:12px}.family-bar{min-height:0;gap:8px}.page-shell{width:calc(100% - 24px);padding:22px 0 30px;gap:12px}.search-panel,.selected-panel,.card{padding:14px}.search-heading,.panel-heading{align-items:flex-start;gap:8px;margin-bottom:12px}.search-heading h2,.panel-heading h2{font-size:18px}.search-control input{padding-left:36px;padding-right:32px;font-size:14px}.search-icon{left:10px}.clear-search{right:80px;width:28px}.search-control{gap:6px}#submitSearch{width:72px;flex-basis:72px;padding:7px}.suggestions{right:78px}.results-grid,.results{grid-template-columns:1fr;gap:10px}.app-card{padding:15px}.family-dialog header{padding:15px}.family-dialog .family-tabs{padding:12px 15px 0}.family-dialog-panel{padding:0 15px 16px}.family-dialog dl{grid-template-columns:1fr}.family-delivery-file{align-items:flex-start;flex-direction:column}.site-footer{width:calc(100% - 24px)}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation-duration:.01ms!important}}
+
+/* Exact lookup is a compact horizontal result rather than an orphaned grid card. */
+.results-grid:has(>.app-card:only-child){grid-template-columns:minmax(0,1fr)}
+@media(min-width:901px){
+ .results-grid>.app-card:only-child{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(140px,.75fr);gap:10px 24px;align-items:center}
+ .results-grid>.app-card:only-child>.app-card-head{grid-column:1;grid-row:1}
+ .results-grid>.app-card:only-child>.app-description{grid-column:1;grid-row:2;margin:0}
+ .results-grid>.app-card:only-child>.app-meta{grid-column:2;grid-row:1 / span 2;margin:0}
+ .results-grid>.app-card:only-child>.app-actions{grid-column:3;grid-row:1 / span 2;margin:0;padding:0;justify-content:flex-end}
+ .results-grid>.app-card:only-child:not(:has(>.app-meta)){grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto}
+ .results-grid>.app-card:only-child:not(:has(>.app-meta))>.app-description{grid-column:2;grid-row:1}
+ .results-grid>.app-card:only-child:not(:has(>.app-meta))>.app-actions{grid-row:1}
+}
+.family-app-buttons{margin-top:12px}
+#appCard .family-app-buttons button{margin-left:0}
+.family-details-grid{max-width:680px}
+.family-dialog .family-tabs{position:sticky;top:0;z-index:1;background:var(--surface);padding-bottom:10px}

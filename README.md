@@ -187,3 +187,25 @@ Downloads are saved under the current working directory by default, grouped by p
 ## Downloader family parity
 
 The three repositories share `js/family.js`, `tests/family.test.mjs` and `scripts/check-family.mjs`. Keep them byte-identical; coordinate changes in all three PRs. Run `npm run check:family` with sibling checkouts or `npm run check:family -- --remote` after all PRs merge. RuStore main is the canonical shared source. Store-specific APIs and existing deployments remain independent. [Target API contract and rollout](https://github.com/Basil-AS/appgallery-downloader/blob/master/docs/store-family.md).
+
+
+## Downloader Family 2.0 — API и пакетная загрузка
+
+В веб-интерфейсе нажмите **API и скрипты**. Вкладка API содержит реальные маршруты этого магазина, примеры curl и ограничения протокола. Вкладка «Пакетная загрузка» даёт самостоятельный файл [download.mjs](https://basil-as.github.io/rustore-downloader/download.mjs) с общим CLI для всех трёх магазинов.
+
+Требуются Node.js 22+ и `zip` / `unzip`; установка npm-пакетов не нужна. Файл Google Play включает собственный проверенный браузерный протокол проекта, а не обращается к произвольному стороннему прокси.
+
+```bash
+node download.mjs com.vkontakte.android --output ./apk
+node download.mjs --file packages.txt --output ./apk
+node download.mjs --failed --output ./apk
+node download.mjs search "example"
+node download.mjs details com.vkontakte.android
+node download.mjs resolve com.vkontakte.android
+node download.mjs --help
+```
+
+Список: по одному package name на строку или через пробел, запятую, точку с запятой; комментарии начинаются с `#`. CLI сохраняет APK в `apk/<package>/<version>[-code]/`, поддерживает повторные попытки, подтверждённое возобновление, контроль размера и ZIP, SHA-256 результата, а для split-доставки — APKS с оригинальными файлами. `failed.txt` позволяет продолжить после ошибки или прерывания. `delivery.json` не содержит временных URL, cookies или токенов. Проверка целостности ZIP/хеша не заменяет сверку сертификата издателя. Команда `resolve` явно возвращает временные ссылки: не публикуйте их.
+
+
+Сборка standalone CLI: `node scripts/build-cli.mjs`, контроль актуальности: `node scripts/build-cli.mjs --check`. Общая оболочка и ядро CLI синхронизируются побайтово через `npm run check:family -- --remote`. Browser and CLI regression проверяет desktop/mobile, UI, скачивание скрипта, реальный API и APK. Полную загрузку можно запустить вручную с параметром full.

@@ -31,7 +31,7 @@
                     
                     <h2 id="search-title">Поиск приложений</h2>
                 </div>
-                <div id="apiStatus" class="api-status" data-kind="neutral">Готов к поиску</div>
+                <div id="apiStatus" class="api-status" role="status" data-kind="neutral">Готов к поиску</div>
             </div>
 
             <div class="search-control">
@@ -39,7 +39,7 @@
                     <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/>
                     <path d="m16.5 16.5 4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
                 </svg>
-                <input id="searchInput" type="search" autocomplete="off" spellcheck="false" placeholder="Название, com.vkontakte.android или префикс com.yandex." aria-label="Поиск приложений RuStore">
+                <input id="searchInput" type="search" maxlength="300" autocomplete="off" spellcheck="false" placeholder="Название, com.vkontakte.android или префикс com.yandex." aria-label="Поиск приложений RuStore">
                 <button id="clearSearch" class="clear-search hidden" type="button" aria-label="Очистить поиск">×</button>
                 <button id="submitSearch" class="button primary" type="button">Найти</button><div id="searchSuggestions" class="suggestions" hidden></div>
             </div>

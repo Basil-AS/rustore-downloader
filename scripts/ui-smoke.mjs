@@ -71,8 +71,8 @@ try{
   await page.locator("#familyApiPanel").getByRole("heading",{name:"Методы"}).waitFor();
   await page.screenshot({path:join(output,name+"-api.png")});
   await page.locator("#familyCliTab").click();await page.locator("#familyCliPanel").getByRole("link",{name:"Скачать download.mjs"}).waitFor();
-  // page.request does not use browser routes; verify the actual built file independently.
   const source=await readFile(join(root,"download.mjs"),"utf8");assert.match(source,/await run\(/);assert.match(source,/parsePackages/);
+  const scriptDownload=page.waitForEvent("download");await page.locator("#familyCliPanel").getByRole("link",{name:"Скачать download.mjs"}).click();const savedScript=await scriptDownload;assert.equal(savedScript.suggestedFilename(),"download.mjs");assert.equal(await readFile(await savedScript.path(),"utf8"),source);
   await page.screenshot({path:join(output,name+"-script.png")});
   await page.keyboard.press("Escape");assert.equal(await page.locator("#familyTools").isVisible(),false);
   const old=await page.locator("html").getAttribute("data-theme");await page.locator("#familyTheme").click();assert.notEqual(await page.locator("html").getAttribute("data-theme"),old);await page.locator("#familyTheme").click();

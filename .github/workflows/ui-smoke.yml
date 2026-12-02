@@ -5,6 +5,11 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      full:
+        description: Download and verify the full APK set
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -37,7 +42,7 @@ jobs:
           if-no-files-found: ignore
   live:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v6
@@ -45,3 +50,5 @@ jobs:
           node-version: 24
       - name: Real store delivery through standalone CLI
         run: node scripts/cli-live.mjs
+        env:
+          FULL_CLI_SMOKE: ${{ (inputs.full || (github.event_name == 'pull_request' && github.head_ref == 'feature/family-ui-v2')) && '1' || '0' }}
