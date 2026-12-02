@@ -21,18 +21,7 @@ export const dom = {
     loadMore: $("#loadMore"), suggestions: $("#searchSuggestions"), apiStatus: $("#apiStatus")
 };
 
-export function escapeHtml(value = "") {
-    return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
-        .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
-}
-
-export function formatFileSize(bytes) {
-    const value = Number(bytes);
-    if (!Number.isFinite(value) || value <= 0) return "—";
-    const units = ["Б", "КБ", "МБ", "ГБ"];
-    const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-    return `${(value / 1024 ** index).toFixed(index > 1 ? 1 : 0)} ${units[index]}`;
-}
+export { escapeHtml, formatBytes as formatFileSize } from "./family.js";
 
 export function formatDate(value) {
     if (!value) return "—";
