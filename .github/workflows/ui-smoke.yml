@@ -1,0 +1,47 @@
+name: Browser and CLI regression
+on:
+  push:
+    branches: [main, master, 'feature/family-ui-v2']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Verify standalone CLI and unit tests
+        run: |
+          node scripts/build-cli.mjs --check
+          node download.mjs --help
+          npm test
+          npm run build
+          cmp download.mjs dist/download.mjs
+      - name: Install isolated browser tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/family-ui" --no-audit --no-fund playwright@1.56.1 jszip@3.10.1
+          "$RUNNER_TEMP/family-ui/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Browser fixture tests (desktop and mobile)
+        run: NODE_PATH="$RUNNER_TEMP/family-ui/node_modules" node scripts/ui-smoke.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-screenshots
+          path: ui-screenshots/
+          if-no-files-found: ignore
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Real store delivery through standalone CLI
+        run: node scripts/cli-live.mjs
