@@ -8,7 +8,9 @@ const assets = [
   "css",
   "js",
   "LICENSE",
-  "NOTICE"
+  "NOTICE",
+  ".nojekyll",
+  "download.mjs"
 ];
 
 await rm(output, { recursive: true, force: true });
