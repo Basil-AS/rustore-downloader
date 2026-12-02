@@ -7,7 +7,7 @@
     const CORSPROXY_ORIGIN = "https://corsproxy.io/";
     const FALLBACK_VERSION_CODE = "110802";
     const VERSION_CACHE_KEY = "rustore:version-code:v8";
-    const RESPONSE_CACHE_PREFIX = "rustore:response:v8:";
+    const RESPONSE_CACHE_PREFIX = "rustore:response:v9:";
     const DEFAULT_TIMEOUT_MS = 18000;
     const NO_TRANSPORT_MESSAGE = "Для доступа к RuStore API нужен серверный транспорт. Используйте Cloudflare Workers/Pages, Vercel или укажите CorsProxy API key.";
 
@@ -109,11 +109,13 @@
 
     async function rawProxyFetch(targetUrl, init = {}, { versionCode = FALLBACK_VERSION_CODE, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
         const safeInit = init || {};
+        safeInit.signal?.throwIfAborted();
         const candidates = transportCandidates(targetUrl, versionCode);
         if (candidates.length === 0) throw new Error(NO_TRANSPORT_MESSAGE);
         let lastError;
 
         for (const candidate of candidates) {
+            safeInit.signal?.throwIfAborted();
             const timeoutController = new AbortController();
             const timeout = setTimeout(() => timeoutController.abort(), timeoutMs);
             try {
@@ -127,10 +129,13 @@
                     referrerPolicy: "no-referrer"
                 });
                 if (response.ok || ![401, 403, 429, 502, 503, 504].includes(response.status)) return response;
+                await response.body?.cancel().catch(() => {});
                 lastError = new Error(`${candidate.name}: HTTP ${response.status}`);
             } catch (error) {
                 if (safeInit.signal?.aborted) throw error;
-                lastError = error;
+                lastError = timeoutController.signal.aborted
+                    ? new Error(`${candidate.name}: превышено время ожидания`)
+                    : error;
             } finally { clearTimeout(timeout); }
         }
         throw lastError || new Error("RuStore API недоступен");
@@ -144,6 +149,7 @@
     }
 
     async function request(path, init = {}, options = {}) {
+        init?.signal?.throwIfAborted();
         const method = String(init?.method || "GET").toUpperCase();
         const targetUrl = path.startsWith("http") ? path : `${RUSTORE_ORIGIN}${path}`;
         const cacheTtlMs = method === "GET" ? (options.cacheTtlMs ?? 5 * 60 * 1000) : 0;
@@ -155,28 +161,37 @@
 
         const versionCode = await getVersionCode();
         let lastError;
-        for (let attempt = 0; attempt < (options.attempts || 2); attempt += 1) {
+        const attempts = options.attempts ?? (method === "GET" ? 2 : 1);
+        for (let attempt = 0; attempt < attempts; attempt += 1) {
+            init?.signal?.throwIfAborted();
             try {
                 const response = await rawProxyFetch(targetUrl, init, { versionCode, timeoutMs: options.timeoutMs || DEFAULT_TIMEOUT_MS });
                 const text = await response.text();
+                init?.signal?.throwIfAborted();
                 let data;
                 try { data = text ? JSON.parse(text) : {}; }
                 catch { throw new Error(`RuStore вернул не JSON: ${text.slice(0, 180)}`); }
-                if (!response.ok) throw new Error(`HTTP ${response.status}: ${data?.message || data?.error?.message || "ошибка запроса"}`);
+                if (!response.ok) {
+                    const error = new Error(`HTTP ${response.status}: ${data?.message || data?.error?.message || "ошибка запроса"}`);
+                    error.status = response.status;
+                    throw error;
+                }
                 if (data?.code && data.code !== "OK") throw new Error(data.message || `RuStore API: ${data.code}`);
                 if (cacheTtlMs > 0) writeSessionCache(cacheKey, data, cacheTtlMs);
                 return data;
             } catch (error) {
-                if (error?.name === "AbortError") throw error;
+                if (init?.signal?.aborted || error?.name === "AbortError") throw error;
                 lastError = error;
                 if (String(error?.message || "").includes("нужен серверный транспорт")) break;
-                if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 450));
+                if (error.status && error.status < 500 && error.status !== 429) break;
+                if (attempt + 1 < attempts) await new Promise(resolve => setTimeout(resolve, 450));
             }
         }
         throw lastError || new Error("RuStore API недоступен");
     }
 
     async function publicSuggest(query, signal) {
+        signal?.throwIfAborted();
         const params = new URLSearchParams({ query });
         const url = `${PUBLIC_WEB_ORIGIN}/v1/showcase/web/search/suggests?${params}`;
         const controller = new AbortController();
@@ -200,6 +215,7 @@
         async suggest(query, signal) {
             try { return await publicSuggest(query, signal); }
             catch {
+                signal?.throwIfAborted();
                 const params = new URLSearchParams({ query });
                 return request(`/search/suggest?${params}`, { signal }, { cacheTtlMs: 10 * 60 * 1000 });
             }

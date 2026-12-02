@@ -27,7 +27,7 @@ function corsHeaders(origin, env) {
     return {
         "Access-Control-Allow-Origin": responseOrigin,
         "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type,Accept",
+        "Access-Control-Allow-Headers": "Content-Type,Accept,ruStoreVerCode",
         "Access-Control-Max-Age": "86400",
         "Vary": "Origin"
     };
@@ -79,14 +79,22 @@ export default {
         const contentType = request.headers.get("Content-Type");
         if (contentType) headers.set("Content-Type", contentType);
 
-        const upstream = await fetch(target.toString(), {
+        let upstream;
+        try {
+            upstream = await fetch(target.toString(), {
             method: request.method,
             headers,
             body: request.method === "POST" ? await request.arrayBuffer() : undefined,
-            redirect: "follow"
-        });
+            redirect: "manual"
+            });
+        } catch {
+            return new Response("RuStore API unavailable", { status: 502, headers: cors });
+        }
+        if (upstream.status >= 300 && upstream.status < 400) return new Response("Unexpected RuStore redirect", { status: 502, headers: cors });
 
-        const responseHeaders = new Headers(upstream.headers);
+        const responseHeaders = new Headers();
+        responseHeaders.set("Content-Type", upstream.headers.get("Content-Type") || "application/json");
+        responseHeaders.set("X-Content-Type-Options", "nosniff");
         Object.entries(cors).forEach(([key, value]) => responseHeaders.set(key, value));
         responseHeaders.set("Cache-Control", request.method === "GET" ? "public, max-age=60" : "no-store");
 

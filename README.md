@@ -175,3 +175,8 @@ python3 rustore-download.py --file packages.txt --output ./apk
 ```
 
 Downloads are saved under the current working directory by default, grouped by package and version. The CLI downloads all returned APK parts, checks file size and ZIP integrity, resumes compatible partial transfers, retries transient failures with backoff and refreshes expired CDN links. Failed and pending packages are recorded in `failed.txt`. ZIP integrity checks do not verify APK signing certificates. Use `--api` to select an alternative HTTPS API base URL.
+
+
+## Связанный проект
+
+[Google Play Downloader](https://basil-as.github.io/google-play-downloader/) — поиск и получение оригинальных APK/APKS из Google Play.

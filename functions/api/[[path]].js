@@ -48,7 +48,7 @@ export async function onRequest(context) {
     headers.set("Accept", "application/json");
     headers.set(
         "ruStoreVerCode",
-        request.headers.get("ruStoreVerCode") || FALLBACK_VERSION_CODE
+        /^\d{4,9}$/.test(request.headers.get("ruStoreVerCode") || "") ? request.headers.get("ruStoreVerCode") : FALLBACK_VERSION_CODE
     );
 
     const contentType = request.headers.get("Content-Type");
@@ -59,9 +59,10 @@ export async function onRequest(context) {
             method: request.method,
             headers,
             body: request.method === "POST" ? await request.arrayBuffer() : undefined,
-            redirect: "follow"
+            redirect: "manual"
         });
 
+        if (upstream.status >= 300 && upstream.status < 400) return jsonError(502, "Unexpected RuStore redirect");
         const responseHeaders = new Headers();
         for (const name of ["content-type", "content-language", "etag", "last-modified"]) {
             const value = upstream.headers.get(name);

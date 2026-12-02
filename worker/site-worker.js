@@ -2,7 +2,8 @@ const RUSTORE_ORIGIN = "https://backapi.rustore.ru";
 const FALLBACK_VERSION_CODE = "110802";
 const ALLOWED_CORS_ORIGINS = new Set([
   "https://basil-as.github.io",
-  "http://localhost:8080"
+  "http://localhost:8080", "http://localhost:8000",
+  "http://127.0.0.1:8080", "http://127.0.0.1:8000"
 ]);
 
 const ALLOWED_PATHS = [
@@ -17,7 +18,7 @@ const ALLOWED_PATHS = [
 
 function corsHeaders(request) {
   const origin = request.headers.get("Origin") || "";
-  if (!origin || !ALLOWED_CORS_ORIGINS.has(origin)) return null;
+  if (!origin || (!ALLOWED_CORS_ORIGINS.has(origin) && origin !== new URL(request.url).origin)) return null;
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
@@ -84,12 +85,13 @@ async function handleApi(request) {
       method: request.method,
       headers,
       body: request.method === "POST" ? await request.arrayBuffer() : undefined,
-      redirect: "follow"
+      redirect: "manual"
     });
   } catch {
     return jsonError("RuStore API unavailable", 502, cors);
   }
 
+  if (upstream.status >= 300 && upstream.status < 400) return jsonError("Unexpected RuStore redirect", 502, cors);
   const responseHeaders = new Headers();
   responseHeaders.set(
     "Content-Type",

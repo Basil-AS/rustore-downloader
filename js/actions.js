@@ -4,7 +4,7 @@ import { setStatus, emptyState, loadingState, showError, cardMarkup, showModal }
 const PACKAGE_PREFIX_RE = /^[a-zA-Z][\w]*(?:\.[\w]+)+\.$/;
 const PACKAGE_LIKE_RE = /^[a-zA-Z][\w]*(?:\.[\w]*)+$/;
 const SEARCH_PAGE_SIZE = 12;
-const MAX_VISIBLE_PER_PAGE = 8;
+const MAX_VISIBLE_PER_PAGE = SEARCH_PAGE_SIZE;
 const PACKAGE_PREFIX_PAGE_SIZE = 50;
 const MAX_PACKAGE_PREFIX_PAGES = 12;
 
@@ -64,13 +64,14 @@ function sortPackagePrefixApps(items) {
 }
 
 async function searchPackagePrefix(prefix) {
+    const controller = state.searchController;
     state.loading = true;
     dom.loadMore.hidden = true;
     const normalizedPrefix = normalizeSearch(prefix);
     setStatus(`Фильтруем ${prefix}*…`, "loading");
 
     try {
-        const signal = state.searchController.signal;
+        const signal = controller.signal;
         const matches = [];
         let page = 0;
         let totalPages = 1;
@@ -99,21 +100,23 @@ async function searchPackagePrefix(prefix) {
         const capped = page < totalPages;
         setStatus(capped ? `По префиксу: ${formatNumber(apps.length)}+` : `По префиксу: ${formatNumber(apps.length)}`, capped ? "neutral" : "ok");
     } catch (error) {
-        if (error?.name !== "AbortError") {
+        if (!controller.signal.aborted && state.searchController === controller && error?.name !== "AbortError") {
             console.error(error);
             showError("Не удалось найти package prefix", `${error.message}. Попробуйте ещё раз.`);
             setStatus("API недоступен", "error");
         }
     } finally {
-        state.loading = false;
+        if (state.searchController === controller) state.loading = false;
     }
 }
 
 async function searchExactPackage(packageName) {
+    const controller = state.searchController;
     state.loading = true;
     setStatus("Проверяем package name…", "loading");
     try {
-        const response = await api.info(packageName, state.searchController.signal);
+        const response = await api.info(packageName, controller.signal);
+        if (controller.signal.aborted || state.searchController !== controller) return;
         const exact = response?.body;
         if (!exact || normalizeSearch(exact.packageName) !== normalizeSearch(packageName)) {
             emptyState("Package не найден", `В RuStore нет точного совпадения для ${packageName}.`);
@@ -128,7 +131,7 @@ async function searchExactPackage(packageName) {
         dom.loadMore.hidden = true;
         setStatus("Точное совпадение", "ok");
     } catch (error) {
-        if (error?.name === "AbortError") return;
+        if (controller.signal.aborted || state.searchController !== controller || error?.name === "AbortError") return;
         const message = String(error?.message || error);
         if (/HTTP 404|not found|не найден/i.test(message)) {
             emptyState("Package не найден", `В RuStore нет точного совпадения для ${packageName}.`);
@@ -139,13 +142,13 @@ async function searchExactPackage(packageName) {
         showError("Не удалось проверить package name", `${message}. Попробуйте ещё раз.`);
         setStatus("API недоступен", "error");
     } finally {
-        state.loading = false;
+        if (state.searchController === controller) state.loading = false;
     }
 }
 
 export async function searchApps(query, append = false) {
     const trimmed = query.trim();
-    if (!trimmed || (append && state.loading)) return;
+    if (!trimmed || (append && (state.loading || trimmed !== state.query || state.page >= state.totalPages))) return;
 
     if (!append) {
         state.searchController?.abort();
@@ -171,12 +174,13 @@ export async function searchApps(query, append = false) {
         loadingState("Ищем наиболее релевантные приложения…");
     }
 
+    const controller = state.searchController;
     state.loading = true;
     setStatus("Соединение с RuStore…", "loading");
     try {
-        const signal = state.searchController.signal;
+        const signal = controller.signal;
         const searchResponse = await api.search(trimmed, state.page, SEARCH_PAGE_SIZE, signal);
-        if (trimmed !== state.query) return;
+        if (signal.aborted || state.searchController !== controller || trimmed !== state.query) return;
         const content = Array.isArray(searchResponse?.body?.content) ? searchResponse.body.content : [];
         let apps = cleanSearchResults(content, trimmed);
 
@@ -187,6 +191,9 @@ export async function searchApps(query, append = false) {
             dom.results.innerHTML = "";
         }
 
+        state.totalPages = Math.max(0, Number(searchResponse?.body?.totalPages) || 0);
+        state.page += 1;
+        dom.loadMore.hidden = state.page >= state.totalPages;
         if (!apps.length && !append) {
             emptyState("Ничего релевантного не найдено", "Попробуйте более точное название, полный package name или package prefix с точкой на конце — например com.yandex.");
             setStatus("Результатов нет");
@@ -194,25 +201,22 @@ export async function searchApps(query, append = false) {
         }
 
         if (apps.length) dom.results.insertAdjacentHTML("beforeend", apps.map(cardMarkup).join(""));
-        state.totalPages = Number(searchResponse?.body?.totalPages || 1);
-        state.page += 1;
-        dom.loadMore.hidden = state.page >= state.totalPages;
         setStatus(`Показано: ${formatNumber(visibleCardCount())}`, "ok");
     } catch (error) {
-        if (error?.name !== "AbortError") {
+        if (!controller.signal.aborted && state.searchController === controller && error?.name !== "AbortError") {
             console.error(error);
             showError("Не удалось обратиться к RuStore", `${error.message}. Попробуйте ещё раз.`);
             setStatus("API недоступен", "error");
         }
     } finally {
-        state.loading = false;
+        if (state.searchController === controller) state.loading = false;
     }
 }
 
 export async function getDetails(packageName) {
     if (detailsCache.has(packageName)) return detailsCache.get(packageName);
     const details = (await api.info(packageName)).body;
-    if (!details) throw new Error("RuStore не вернул карточку приложения");
+    if (!details || normalizeSearch(details.packageName) !== normalizeSearch(packageName)) throw new Error("RuStore не вернул точную карточку приложения");
     const app = mergeApp({ packageName }, details);
     detailsCache.set(packageName, app);
     return app;
@@ -264,17 +268,32 @@ function downloadName(entry, index, app) {
     return safeFileName(`${app.packageName}-${app.versionName || app.versionCode || "latest"}${index ? `-${index + 1}` : ""}.apk`);
 }
 
+function downloadEntries(response) {
+    const body = response?.body;
+    const entries = Array.isArray(body?.downloadUrls) ? body.downloadUrls : [];
+    const candidates = [...entries, ...(body?.apkUrl ? [{ url: body.apkUrl }] : [])];
+    const seen = new Set();
+    return candidates.map(entry => typeof entry === "string" ? { url: entry } : entry)
+        .filter(entry => {
+            try {
+                const url = new URL(entry?.url);
+                if (url.protocol !== "https:" || url.username || url.password || seen.has(url.href)) return false;
+                seen.add(url.href);
+                return true;
+            } catch { return false; }
+        });
+}
+
 export async function downloadApp(packageName) {
     const content = $("#downloadResults");
     content.innerHTML = '<div class="modal-loading"><span class="spinner"></span> Получаем ссылки…</div>';
     showModal("downloadModal");
     try {
         const app = await getDetails(packageName);
-        let response;
-        try { response = await api.downloadV2(app.appId); }
-        catch (error) { console.warn("v2 недоступен, используем v1", error); response = await api.downloadV1(app.appId); }
-        const urls = Array.isArray(response?.body?.downloadUrls) ? response.body.downloadUrls : [];
-        const entries = urls.length ? urls : response?.body?.apkUrl ? [{ url: response.body.apkUrl }] : [];
+        let entries = [];
+        try { entries = downloadEntries(await api.downloadV2(app.appId)); }
+        catch (error) { console.warn("RuStore v2 недоступен, используем v1", error?.message); }
+        if (!entries.length) entries = downloadEntries(await api.downloadV1(app.appId));
         if (!entries.length) throw new Error("RuStore не вернул ссылку на APK");
         content.innerHTML = `<div class="download-summary"><img src="${escapeHtml(app.iconUrl || "")}" alt=""><div><strong>${escapeHtml(app.appName)}</strong><span>${escapeHtml(app.versionName || "")}</span></div></div><div class="download-list">${entries.map((entry, index) => `<a href="${escapeHtml(entry.url)}" target="_blank" rel="noopener noreferrer" download="${escapeHtml(downloadName(entry, index, app))}"><span>${entries.length === 1 ? "Скачать APK" : `Скачать файл ${index + 1}`}</span><small>${escapeHtml(downloadName(entry, index, app))}</small></a>`).join("")}</div><p class="modal-note">Ссылки временные и ведут напрямую на CDN RuStore.</p>`;
     } catch (error) { content.innerHTML = `<p class="modal-error">${escapeHtml(error.message)}</p>`; }
@@ -306,7 +325,7 @@ export async function updateSuggestions(query) {
         dom.suggestions.innerHTML = suggestions.map(item => `<button type="button" data-suggestion="${escapeHtml(item.text)}"${item.packageName ? ` data-suggestion-package="${escapeHtml(item.packageName)}"` : ""}>${escapeHtml(item.text)}</button>`).join("");
         dom.suggestions.hidden = !suggestions.length;
     } catch (error) {
-        if (error?.name !== "AbortError") dom.suggestions.hidden = true;
+        if (state.suggestionController === controller && !controller.signal.aborted && error?.name !== "AbortError") dom.suggestions.hidden = true;
     }
 }
 
