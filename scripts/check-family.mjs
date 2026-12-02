@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const repos = { "rustore-downloader": "main", "google-play-downloader": "master", "appgallery-downloader": "main" };
+const repos = { "rustore-downloader": "main", "google-play-downloader": "master", "appgallery-downloader": "master" };
 const paths = ["js/family.js", "tests/family.test.mjs", "scripts/check-family.mjs"];
 const remote = process.argv.includes("--remote");
 let failed = false;
