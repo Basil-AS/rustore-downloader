@@ -4,7 +4,7 @@ import { readFile,mkdir } from "node:fs/promises";
 import { resolve,join,extname,sep } from "node:path";
 import { fileURLToPath } from "node:url";
 const require=createRequire(import.meta.url);
-const {chromium}=require("playwright"),JSZip=require("jszip");
+const {chromium,webkit}=require("playwright"),JSZip=require("jszip");
 const root=fileURLToPath(new URL("../dist/",import.meta.url));
 const html=await readFile(join(root,"index.html"),"utf8"),store=html.match(/data-store="([^"]+)"/)?.[1];
 const repo=store+"-downloader",origin="https://basil-as.github.io",base=`${origin}/${repo}/`,worker=`https://${repo}.basil-as.workers.dev`;
@@ -60,6 +60,47 @@ async function mock(route){
   if(["cdn.rustore.ru","appdl.dbankcdn.com"].includes(u.hostname))return route.fulfill({status:200,headers,body:apk,contentType:"application/vnd.android.package-archive"});
   return route.abort()
 }
+async function checkGeometry(page, label) {
+  const values=await page.evaluate(()=>{
+    const input=document.querySelector("#searchInput"),button=document.querySelector("#submitSearch"),icon=document.querySelector(".search-icon"),clear=document.querySelector("#clearSearch");
+    const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,cy:r.y+r.height/2}};
+    const r=rect(input),b=rect(button),i=rect(icon),c=rect(clear),s=document.querySelector("#searchSuggestions");
+    const suggestion=s?(()=>{s.hidden=false;const sr=rect(s);s.hidden=true;return sr})():null;
+    return {r,b,i,c,suggestion,overflow:document.documentElement.scrollWidth>innerWidth+1,visible:getComputedStyle(clear).display!=="none",pointer:getComputedStyle(icon).pointerEvents,paddingLeft:parseFloat(getComputedStyle(input).paddingLeft),paddingRight:parseFloat(getComputedStyle(input).paddingRight)};
+  });
+  const {r,b,i,c,suggestion}=values;
+  const near=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,label+": "+message+" ("+a+" vs "+b+")");
+  near(r.h,50,"input height");near(b.h,50,"button height");near(r.y,b.y,"button top");near(r.cy,i.cy,"search icon vertical center");near(r.cy,c.cy,"clear icon vertical center");
+  assert.ok(values.visible,label+": clear visible");assert.ok(!values.overflow,label+": page overflow");
+  assert.equal(values.pointer,"none");assert.ok(i.x>=r.x+8&&i.right<=r.x+values.paddingLeft,label+": search icon within left padding");
+  assert.ok(c.x>=r.right-values.paddingRight&&c.right<=r.right-3,label+": clear button within right padding");
+  assert.ok(b.x>=r.right+5,label+": button gap");assert.ok(r.w>110,label+": usable input width");
+  if(suggestion){near(suggestion.x,r.x,"suggestions left");near(suggestion.w,r.w,"suggestions width");assert.ok(suggestion.y>=r.y+r.h,label+": suggestions below input")}
+}
+async function geometrySuite(engine,name) {
+  const b=await engine.launch({headless:true});
+  try {
+    const context=await b.newContext({viewport:{width:1440,height:900},colorScheme:"light"});
+    const page=await context.newPage();await page.route("**/*",mock);await page.goto(base);
+    await page.locator("#familyTools").waitFor({state:"attached"});
+    for(const theme of ["light","dark"]){
+      if(await page.locator("html").getAttribute("data-theme")!==theme)await page.locator("#familyTheme").click();
+      assert.equal(await page.locator("html").getAttribute("data-theme"),theme);
+      for(const width of [320,390,560,768,1024,1440]){
+        await page.setViewportSize({width,height:900});
+        await page.locator("#searchInput").fill(pkg);
+        await page.locator("#clearSearch").waitFor({state:"visible"});
+        await checkGeometry(page,name+" "+theme+" "+width);
+        if(width===390||width===1440)await page.screenshot({path:join(output,name+"-"+theme+"-"+width+"-search.png")});
+        await page.locator("#clearSearch").click();assert.equal(await page.locator("#searchInput").inputValue(),"");
+      }
+    }
+    await context.close();console.log("PASS "+store+" "+name+": 12 geometry combinations, 50px controls, centered icons and no overflow");
+  }finally{await b.close()}
+}
+
+await geometrySuite(chromium,"chromium");
+await geometrySuite(webkit,"webkit");
 const browser=await chromium.launch({headless:true});
 const failures=[];
 try{
