@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-store="rustore">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -19,39 +19,16 @@
     <link rel="stylesheet" href="css/components.css?v=20260901-1">
     <link rel="icon" href="https://www.rustore.ru/favicon.ico">
     <title>RuStore APK Downloader — скачать APK из RuStore</title>
+  <link rel="stylesheet" href="css/family.css?v=2.0.0">
 </head>
 <body>
-    <header class="hero">
-        <div class="hero-orb hero-orb-a"></div>
-        <div class="hero-orb hero-orb-b"></div>
-        <div class="hero-content">
-            <div class="brand-mark" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none">
-                    <path d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M5 17v1a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-1" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-            </div>
-            <p class="eyebrow">Open-source web tool</p>
-            <h1>RuStore APK Downloader</h1>
-            <p class="hero-description">Ищите приложения по названию, точному package name или префиксу пакета и получайте временные оригинальные ссылки RuStore на APK.</p>
-            <div class="hero-actions">
-                <a class="primary-action" href="#search">Найти приложение</a>
-                <a class="secondary-action" href="https://github.com/Basil-AS/rustore-downloader" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-                <a class="secondary-action" href="https://basil-as.github.io/google-play-downloader/">Google Play Downloader ↗</a>
-                <a class="secondary-action" href="https://basil-as.github.io/appgallery-downloader/">AppGallery Downloader ↗</a>
-            </div>
-            <div class="trust-row">
-                <span>Без регистрации</span>
-                <span>Поиск по названию</span>
-                <span>Прямые ссылки RuStore</span>
-            </div>
-        </div>
-    </header>
+    <header class="family-header"><div class="family-bar"><div class="family-brand"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>APK Downloader</span></div><nav class="family-stores" aria-label="Магазины"><a href="https://basil-as.github.io/rustore-downloader/" data-base="https://basil-as.github.io/rustore-downloader/" aria-current="page">RuStore</a><a href="https://basil-as.github.io/google-play-downloader/" data-base="https://basil-as.github.io/google-play-downloader/">Google Play</a><a href="https://basil-as.github.io/appgallery-downloader/" data-base="https://basil-as.github.io/appgallery-downloader/">AppGallery</a></nav><div class="family-tools"><button id="familyToolsButton" class="family-btn" type="button">API и скрипты</button><button id="familyTheme" class="family-theme" type="button" aria-label="Переключить тему">☾</button></div></div></header>
 
-    <main class="page-shell">
+    <main class="page-shell"><div class="family-title"><div><h1>RuStore APK Downloader</h1><p>Поиск и загрузка APK</p></div></div>
         <section id="search" class="search-panel" aria-labelledby="search-title">
             <div class="search-heading">
                 <div>
-                    <p class="section-kicker">Каталог RuStore</p>
+                    
                     <h2 id="search-title">Поиск приложений</h2>
                 </div>
                 <div id="apiStatus" class="api-status" data-kind="neutral">Готов к поиску</div>
@@ -64,16 +41,10 @@
                 </svg>
                 <input id="searchInput" type="search" autocomplete="off" spellcheck="false" placeholder="Название, com.vkontakte.android или префикс com.yandex." aria-label="Поиск приложений RuStore">
                 <button id="clearSearch" class="clear-search hidden" type="button" aria-label="Очистить поиск">×</button>
-                <div id="searchSuggestions" class="suggestions" hidden></div>
+                <button id="submitSearch" class="button primary" type="button">Найти</button><div id="searchSuggestions" class="suggestions" hidden></div>
             </div>
 
-            <div class="search-footer">
-                <p>Полный package name ищется точно. Чтобы найти все пакеты с общим началом, завершите префикс точкой: com.yandex.</p>
-                <div class="search-examples">
-                    <button type="button" class="example-chip" data-example="com.vkontakte.android">Точно: VK</button>
-                    <button type="button" class="example-chip" data-example="com.yandex.">Префикс: Яндекс</button>
-                </div>
-            </div>
+            <div class="search-footer"><p>Название, точный package name или префикс с точкой на конце.</p><div class="search-examples"><button type="button" class="example-chip" data-example="com.vkontakte.android">VK</button><button type="button" class="example-chip" data-example="com.yandex.">com.yandex.</button></div></div>
         </section>
 
         <section class="results-section" aria-live="polite">
@@ -88,10 +59,7 @@
         </section>
     </main>
 
-    <footer class="site-footer">
-        <p>Неофициальный open-source инструмент. Не связан с VK или RuStore.</p>
-        <div><a href="https://github.com/Basil-AS/rustore-downloader" target="_blank" rel="noopener noreferrer">GitHub</a><span>·</span><a href="https://github.com/Basil-AS/rustore-downloader/issues" target="_blank" rel="noopener noreferrer">Сообщить о проблеме</a><span>·</span><a href="https://basil-as.github.io/google-play-downloader/">Google Play Downloader</a><span>·</span><a href="https://basil-as.github.io/appgallery-downloader/">AppGallery Downloader</a></div>
-    </footer>
+    <footer class="site-footer"><p>Неофициальный загрузчик RuStore · MIT</p><nav aria-label="Проект"><a href="https://github.com/Basil-AS/rustore-downloader">GitHub</a><a href="https://github.com/Basil-AS/rustore-downloader/issues">Сообщить о проблеме</a><a href="https://github.com/Basil-AS/rustore-downloader/blob/main/LICENSE">Лицензия</a></nav></footer>
 
     <div id="downloadModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="download-title">
         <div class="modal-content"><button class="modal-close" type="button" aria-label="Закрыть">×</button><h2 id="download-title">Скачать APK</h2><div id="downloadResults"></div></div>
@@ -111,5 +79,6 @@
 
     <script src="api-patch.js?v=20261202-1"></script>
     <script type="module" src="js/main.js?v=20261202-1"></script>
+  <script type="module" src="js/family-ui.js?v=2.0.0"></script>
 </body>
 </html>
