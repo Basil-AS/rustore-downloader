@@ -3,7 +3,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repos = { "rustore-downloader": "main", "google-play-downloader": "master", "appgallery-downloader": "master" };
-const paths = ["js/family.js", "tests/family.test.mjs", "scripts/check-family.mjs", "css/family.css", "js/family-ui.js", "tests/family-ui.test.mjs", "scripts/batch-core.mjs", "scripts/build-cli.mjs", "tests/batch.test.mjs", "scripts/ui-smoke.mjs", ".github/workflows/ui-smoke.yml"];
+const paths = ["js/family.js", "tests/family.test.mjs", "scripts/check-family.mjs", "css/family.css", "js/family-ui.js", "tests/family-ui.test.mjs", "scripts/batch-core.mjs", "scripts/build-cli.mjs", "tests/batch.test.mjs", "scripts/ui-smoke.mjs", "scripts/cli-live.mjs", ".github/workflows/ui-smoke.yml"];
 const remote = process.argv.includes("--remote");
 let failed = false;
 for (const path of paths) {

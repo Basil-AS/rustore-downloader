@@ -1,7 +1,7 @@
 name: Browser and CLI regression
 on:
   push:
-    branches: [main, master, 'feature/family-ui-v2']
+    branches: [main, master]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

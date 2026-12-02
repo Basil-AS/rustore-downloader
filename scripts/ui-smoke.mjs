@@ -75,7 +75,7 @@ try{
   const source=await readFile(join(root,"download.mjs"),"utf8");assert.match(source,/await run\(/);assert.match(source,/parsePackages/);
   await page.screenshot({path:join(output,name+"-script.png")});
   await page.keyboard.press("Escape");assert.equal(await page.locator("#familyTools").isVisible(),false);
-  const old=await page.locator("html").getAttribute("data-theme");await page.locator("#familyTheme").click();await page.locator("#familyTheme").click();
+  const old=await page.locator("html").getAttribute("data-theme");await page.locator("#familyTheme").click();assert.notEqual(await page.locator("html").getAttribute("data-theme"),old);await page.locator("#familyTheme").click();
   assert.ok(["light","dark"].includes(await page.locator("html").getAttribute("data-theme")));
   await page.locator("#searchInput").fill("Fixture App");await page.locator("#submitSearch").click();
   await page.locator(".app-card").first().waitFor({timeout:20000});assert.match(await page.locator(".app-card").first().innerText(),/Fixture App/);
