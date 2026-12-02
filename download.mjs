@@ -86,11 +86,21 @@ export function createAdapter(store,opts={},sources=[],fetcher=fetch){
       return normalizedResult(store,app,rows.map((entry,i)=>{const f=typeof entry==="string"?{url:entry}:entry;return normalizedFile(store,`${pkg}${i?"-"+(i+1):""}.apk`,f.url,f.size,f.sha256||f.hash)}))
     }}
   }
-  if(store==="appgallery")return{
-    async details(pkg){return confirmApp(agApp((await req("/api/v1/details",{package:pkg})).app),pkg)},
-    async search(q){const data=await req("/api/v1/search",{q});return data.apps.map(agApp)},
-    async resolve(pkg){const d=await req("/api/v1/resolve",{package:pkg}),app=confirmApp(agApp(d.app),pkg);return normalizedResult(store,app,d.delivery.files.map(f=>normalizedFile(store,f.name,f.url,f.size,f.sha256)),d.storefront)}
-  };
+  if(store==="appgallery"){
+    const region=(opts.region||"auto").toLowerCase();
+    if(!["auto","eu","ru","cn","asia"].includes(region))throw new Error("Invalid AppGallery regional server");
+    async function regional(path,params){
+      const d=await req(path,{...params,...(region==="auto"?{}:{region})});
+      if(region!=="auto"&&(d.requestedRegion!==region||d.serverRegion!==region))throw new TransferError("AppGallery regional server was not confirmed",409);
+      return d;
+    }
+    const meta=d=>({requestedRegion:d.requestedRegion||region,serverRegion:d.serverRegion||null,storefront:d.storefront||null});
+    return {
+      async details(pkg){const d=await regional("/api/v1/details",{package:pkg});return {...confirmApp(agApp(d.app),pkg),...meta(d)}},
+      async search(q){const d=await regional("/api/v1/search",{q});return d.apps.map(a=>({...agApp(a),...meta(d)}))},
+      async resolve(pkg){const d=await regional("/api/v1/resolve",{package:pkg}),app=confirmApp(agApp(d.app),pkg);return {...normalizedResult(store,app,d.delivery.files.map(f=>normalizedFile(store,f.name,f.url,f.size,f.sha256)),d.storefront),...meta(d)}}
+    };
+  }
   if(store==="google-play"){
     const {client,transport}=makePlay(sources,opts,fetcher);
     const config=()=>({country:opts.country||"",locale:opts.locale||"ru-RU",density:opts.density||"",signal:AbortSignal.timeout(120000)});
@@ -160,7 +170,7 @@ async function download(adapter,pkg,root,store){
   for(let attempt=0;attempt<4;attempt++){
     try{
       const r=await adapter.resolve(pkg),version=partName(`${r.app.versionName||"version"}${r.app.versionCode?"-"+r.app.versionCode:""}`);
-      const folder=join(root,pkg,version,...(r.arch?[r.arch]:[]));await mkdir(folder,{recursive:true});
+      const folder=join(root,pkg,version,...(r.arch?[r.arch]:[]),...(store==="appgallery"&&r.requestedRegion!=="auto"?[partName(r.requestedRegion)]:[]));await mkdir(folder,{recursive:true});
       const paths=[];for(const f of r.files)paths.push(await transfer(r,f,folder));await archive(r,folder,paths);
       const manifest={...r,files:await Promise.all(r.files.map(async(f,i)=>({name:f.name,size:(await stat(paths[i])).size,sha256:await fileHash(paths[i],"sha256"),kind:f.kind}))),zipIntegrity:true,publisherSignatureVerified:false};
       await atomic(join(folder,"delivery.json"),JSON.stringify(manifest,null,2)+"\n");return
@@ -182,6 +192,7 @@ Node.js 22+; unzip and zip in PATH.
 --failed          Retry packages from output/failed.txt
 --arch PROFILE    Google Play: arm64 (default), armv7, x86_64, x86, tv
 --country CC      Google Play: RU, DE, US, GB, IN (default automatic)
+--region SERVER   AppGallery: auto, eu, ru, cn, asia (server, not account country)
 --locale LOCALE   Google Play: default ru-RU
 --density DPI     Google Play: optional screen density
 --help, -h       Show help
@@ -190,8 +201,9 @@ Without packages, read a list from stdin (pipe or paste and EOF).
 resolve returns JSON with temporary delivery URLs; do not share or persist them.
 APK ZIP/size/hash verification is not independent publisher signature verification.`}
 export function parseCli(argv){
-  const {values,positionals}=parseArgs({args:argv,allowPositionals:true,options:{help:{type:"boolean",short:"h"},file:{type:"string",short:"f",multiple:true},output:{type:"string",short:"o",default:"apk"},failed:{type:"boolean"},arch:{type:"string",default:"arm64"},country:{type:"string",default:""},locale:{type:"string",default:"ru-RU"},density:{type:"string",default:""}}});
+  const {values,positionals}=parseArgs({args:argv,allowPositionals:true,options:{help:{type:"boolean",short:"h"},file:{type:"string",short:"f",multiple:true},output:{type:"string",short:"o",default:"apk"},failed:{type:"boolean"},arch:{type:"string",default:"arm64"},country:{type:"string",default:""},region:{type:"string",default:"auto"},locale:{type:"string",default:"ru-RU"},density:{type:"string",default:""}}});
   let command="download",args=[...positionals];if(["download","search","details","resolve"].includes(args[0]))command=args.shift();
+  values.region=values.region.toLowerCase();if(!["auto","eu","ru","cn","asia"].includes(values.region))throw new Error("Invalid AppGallery regional server");
   values.country=values.country.toUpperCase();if(!ARCHES.includes(values.arch)||!["","RU","DE","US","GB","IN"].includes(values.country)||!/^[a-z]{2}(?:-[A-Z]{2})?$/.test(values.locale)||!/^$|^\d{2,4}$/.test(values.density))throw new Error("Invalid device profile");
   return{command,args,values}
 }
@@ -199,6 +211,8 @@ export async function run(store,sources,argv=process.argv.slice(2)){
   try{
     const {command,args,values}=parseCli(argv);
     if(values.help){console.log(help(store));return}
+    if(store!=="appgallery"&&values.region!=="auto")throw new Error("--region is specific to AppGallery; Google Play uses --country");
+    if(store==="appgallery"&&values.country)throw new Error("AppGallery uses --region (server), not --country");
     const adapter=createAdapter(store,values,sources);
     if(command==="search"){const q=args.join(" ").trim();if(!q||q.length>300)throw new Error("Specify a valid search query");console.log(JSON.stringify(await adapter.search(q),null,2));return}
     if(command==="details"||command==="resolve"){if(args.length!==1||!PACKAGE.test(args[0]))throw new Error("Specify an exact Android package name");console.log(JSON.stringify(await adapter[command](args[0]),null,2));return}

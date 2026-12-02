@@ -43,10 +43,11 @@ async function mock(route){
       if(path.endsWith("/download-link"))return json({code:"OK",body:{downloadUrls:[{url:"https://cdn.rustore.ru/test.apk",size:apk.length}],versionCode}});
     }
     if(store==="appgallery"){
-      if(path.endsWith("/health"))return json({ok:true,store,configured:true});
-      if(path.endsWith("/search"))return json({ok:true,apps:[app],complete:true,storefront:"US"});
-      if(path.endsWith("/details"))return json({ok:true,app,storefront:"US",downloadAvailable:true});
-      if(path.endsWith("/resolve"))return json({ok:true,app,storefront:"US",delivery:{format:"apk",files:[{kind:"base",name:pkg+".apk",url:"https://appdl.dbankcdn.com/fixture.apk",size:apk.length}]}});
+      if(path.endsWith("/health"))return json({ok:true,store,configured:true,capabilities:{regionSelection:true,regionSelectionMode:"server"}});
+      const requestedRegion=u.searchParams.get("region")||"auto",regional={requestedRegion,serverRegion:requestedRegion==="auto"?"eu":requestedRegion,storefront:requestedRegion==="cn"?"CN":"US"};
+      if(path.endsWith("/search"))return json({ok:true,apps:[app],complete:true,...regional});
+      if(path.endsWith("/details"))return json({ok:true,app,...regional,downloadAvailable:true});
+      if(path.endsWith("/resolve"))return json({ok:true,app,...regional,delivery:{format:"apk",files:[{kind:"base",name:pkg+".apk",url:"https://appdl.dbankcdn.com/fixture.apk",size:apk.length}]}});
     }
     if(store==="google-play"){
       if(path==="/api/health")return json({ok:true,authMode:"direct-google"});
@@ -127,7 +128,13 @@ try{
     assert.match(await page.locator("#downloadModal .download-list a").first().getAttribute("href"),/^https:\/\/cdn\.rustore\.ru/);
     await page.keyboard.press("Escape");
   }else if(store==="appgallery"){
-    await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).click();await page.locator("#delivery").getByRole("link",{name:"Скачать APK"}).waitFor({timeout:15000});assert.match(await page.locator("#delivery a").getAttribute("href"),/^https:\/\/appdl\.dbankcdn\.com/);
+    const selector=page.locator("#appgalleryRegion");
+    if(await selector.count()){
+      await selector.selectOption("cn");
+      await page.locator("#appgalleryRegionInfo").filter({hasText:"Страна каталога: CN"}).waitFor();
+      await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).waitFor();
+    }
+    await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).click();await page.locator("#delivery").getByRole("link",{name:"Скачать APK"}).waitFor({timeout:15000});assert.match(await page.locator("#delivery a").getAttribute("href"),/^https:\/\/appdl\.dbankcdn\.com/);if(await selector.count())assert.match(await page.locator("#appgalleryRegionInfo").innerText(),/Страна каталога: CN/);
   }else{
     await page.locator("#resolveButton").waitFor({state:"visible",timeout:15000});await page.locator("#resolveButton").click();const btn=page.locator("#variants [data-action=apks]").first();await btn.waitFor({timeout:15000});
     const pending=page.waitForEvent("download");await btn.click();const dl=await pending;assert.match(dl.suggestedFilename(),/\.apks$/);const p=await dl.path();const bundle=await JSZip.loadAsync(await readFile(p));assert.ok(bundle.file("meta.sai_v1.json"));const files=Object.keys(bundle.files).filter(n=>n.endsWith(".apk"));assert.equal(files.length,2);for(const n of files)assert.deepEqual(await bundle.file(n).async("nodebuffer"),apk);
