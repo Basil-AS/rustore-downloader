@@ -37,6 +37,7 @@ jobs:
           cp worker/site-worker.js /tmp/site-worker.mjs
           node --check /tmp/site-worker.mjs
           find js -name '*.js' -print0 | xargs -0 -n1 node --check
+          npm test
           npm run build
           test -f dist/index.html
           test -f dist/api-patch.js
