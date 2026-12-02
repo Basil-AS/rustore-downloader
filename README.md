@@ -154,3 +154,24 @@ python -m http.server 8080
 ## Происхождение
 
 Проект основан на интерфейсе [`kolya00736/rustore-downloader`](https://github.com/kolya00736/rustore-downloader). Текущая реализация существенно переработана: обновлён RuStore API transport, добавлены поиск по package name, Split APK, Cloudflare Pages/Worker transport, Vercel fallback, оптимизация запросов и новый интерфейс.
+
+
+## Batch APK downloads (CLI)
+
+The standalone [Python downloader](scripts/rustore-download.py) requires Python 3.9+ and curl. No pip dependencies are needed.
+
+```sh
+curl -fL https://raw.githubusercontent.com/Basil-AS/rustore-downloader/main/scripts/rustore-download.py -o rustore-download.py
+python3 rustore-download.py --help
+python3 rustore-download.py --file packages.txt
+```
+
+Supply package IDs as positional arguments, in a text file (`--file`), via standard input, or paste them interactively when running without arguments. Text lists support whitespace, commas, semicolons and `#` comments. Duplicate IDs are removed.
+
+```sh
+cat packages.txt | python3 rustore-download.py
+python3 rustore-download.py --failed
+python3 rustore-download.py --file packages.txt --output ./apk
+```
+
+Downloads are saved under the current working directory by default, grouped by package and version. The CLI downloads all returned APK parts, checks file size and ZIP integrity, resumes compatible partial transfers, retries transient failures with backoff and refreshes expired CDN links. Failed and pending packages are recorded in `failed.txt`. ZIP integrity checks do not verify APK signing certificates. Use `--api` to select an alternative HTTPS API base URL.
