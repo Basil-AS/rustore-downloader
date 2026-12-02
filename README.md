@@ -180,3 +180,10 @@ Downloads are saved under the current working directory by default, grouped by p
 ## Связанный проект
 
 [Google Play Downloader](https://basil-as.github.io/google-play-downloader/) — поиск и получение оригинальных APK/APKS из Google Play.
+
+
+[AppGallery Downloader](https://basil-as.github.io/appgallery-downloader/) — загрузчик Android APK из Huawei AppGallery.
+
+## Downloader family parity
+
+The three repositories share `js/family.js`, `tests/family.test.mjs` and `scripts/check-family.mjs`. Keep them byte-identical; coordinate changes in all three PRs. Run `npm run check:family` with sibling checkouts or `npm run check:family -- --remote` after all PRs merge. RuStore main is the canonical shared source. Store-specific APIs and existing deployments remain independent. [Target API contract and rollout](https://github.com/Basil-AS/appgallery-downloader/blob/main/docs/store-family.md).
