@@ -4,7 +4,7 @@ import { readFile,mkdir } from "node:fs/promises";
 import { resolve,join,extname,sep } from "node:path";
 import { fileURLToPath } from "node:url";
 const require=createRequire(import.meta.url);
-const {chromium}=require("playwright"),JSZip=require("jszip");
+const {chromium,webkit}=require("playwright"),JSZip=require("jszip");
 const root=fileURLToPath(new URL("../dist/",import.meta.url));
 const html=await readFile(join(root,"index.html"),"utf8"),store=html.match(/data-store="([^"]+)"/)?.[1];
 const repo=store+"-downloader",origin="https://basil-as.github.io",base=`${origin}/${repo}/`,worker=`https://${repo}.basil-as.workers.dev`;
@@ -43,10 +43,11 @@ async function mock(route){
       if(path.endsWith("/download-link"))return json({code:"OK",body:{downloadUrls:[{url:"https://cdn.rustore.ru/test.apk",size:apk.length}],versionCode}});
     }
     if(store==="appgallery"){
-      if(path.endsWith("/health"))return json({ok:true,store,configured:true});
-      if(path.endsWith("/search"))return json({ok:true,apps:[app],complete:true,storefront:"US"});
-      if(path.endsWith("/details"))return json({ok:true,app,storefront:"US",downloadAvailable:true});
-      if(path.endsWith("/resolve"))return json({ok:true,app,storefront:"US",delivery:{format:"apk",files:[{kind:"base",name:pkg+".apk",url:"https://appdl.dbankcdn.com/fixture.apk",size:apk.length}]}});
+      if(path.endsWith("/health"))return json({ok:true,store,configured:true,capabilities:{regionSelection:true,regionSelectionMode:"server"}});
+      const requestedRegion=u.searchParams.get("region")||"auto",regional={requestedRegion,serverRegion:requestedRegion==="auto"?"eu":requestedRegion,storefront:requestedRegion==="cn"?"CN":"US"};
+      if(path.endsWith("/search"))return json({ok:true,apps:[app],complete:true,...regional});
+      if(path.endsWith("/details"))return json({ok:true,app,...regional,downloadAvailable:true});
+      if(path.endsWith("/resolve"))return json({ok:true,app,...regional,delivery:{format:"apk",files:[{kind:"base",name:pkg+".apk",url:"https://appdl.dbankcdn.com/fixture.apk",size:apk.length}]}});
     }
     if(store==="google-play"){
       if(path==="/api/health")return json({ok:true,authMode:"direct-google"});
@@ -60,6 +61,47 @@ async function mock(route){
   if(["cdn.rustore.ru","appdl.dbankcdn.com"].includes(u.hostname))return route.fulfill({status:200,headers,body:apk,contentType:"application/vnd.android.package-archive"});
   return route.abort()
 }
+async function checkGeometry(page, label) {
+  const values=await page.evaluate(()=>{
+    const input=document.querySelector("#searchInput"),button=document.querySelector("#submitSearch"),icon=document.querySelector(".search-icon"),clear=document.querySelector("#clearSearch");
+    const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,cy:r.y+r.height/2}};
+    const r=rect(input),b=rect(button),i=rect(icon),c=rect(clear),s=document.querySelector("#searchSuggestions");
+    const suggestion=s?(()=>{s.hidden=false;const sr=rect(s);s.hidden=true;return sr})():null;
+    return {r,b,i,c,suggestion,overflow:document.documentElement.scrollWidth>innerWidth+1,visible:getComputedStyle(clear).display!=="none",pointer:getComputedStyle(icon).pointerEvents,paddingLeft:parseFloat(getComputedStyle(input).paddingLeft),paddingRight:parseFloat(getComputedStyle(input).paddingRight)};
+  });
+  const {r,b,i,c,suggestion}=values;
+  const near=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,label+": "+message+" ("+a+" vs "+b+")");
+  near(r.h,50,"input height");near(b.h,50,"button height");near(r.y,b.y,"button top");near(r.cy,i.cy,"search icon vertical center");near(r.cy,c.cy,"clear icon vertical center");
+  assert.ok(values.visible,label+": clear visible");assert.ok(!values.overflow,label+": page overflow");
+  assert.equal(values.pointer,"none");assert.ok(i.x>=r.x+8&&i.right<=r.x+values.paddingLeft,label+": search icon within left padding");
+  assert.ok(c.x>=r.right-values.paddingRight&&c.right<=r.right-3,label+": clear button within right padding");
+  assert.ok(b.x>=r.right+5,label+": button gap");assert.ok(r.w>110,label+": usable input width");
+  if(suggestion){near(suggestion.x,r.x,"suggestions left");near(suggestion.w,r.w,"suggestions width");assert.ok(suggestion.y>=r.y+r.h,label+": suggestions below input")}
+}
+async function geometrySuite(engine,name) {
+  const b=await engine.launch({headless:true});
+  try {
+    const context=await b.newContext({viewport:{width:1440,height:900},colorScheme:"light"});
+    const page=await context.newPage();await page.route("**/*",mock);await page.goto(base);
+    await page.locator("#familyTools").waitFor({state:"attached"});
+    for(const theme of ["light","dark"]){
+      if(await page.locator("html").getAttribute("data-theme")!==theme)await page.locator("#familyTheme").click();
+      assert.equal(await page.locator("html").getAttribute("data-theme"),theme);
+      for(const width of [320,390,560,768,1024,1440]){
+        await page.setViewportSize({width,height:900});
+        await page.locator("#searchInput").fill(pkg);
+        await page.locator("#clearSearch").waitFor({state:"visible"});
+        await checkGeometry(page,name+" "+theme+" "+width);
+        if(width===390||width===1440)await page.screenshot({path:join(output,name+"-"+theme+"-"+width+"-search.png")});
+        await page.locator("#clearSearch").click();assert.equal(await page.locator("#searchInput").inputValue(),"");
+      }
+    }
+    await context.close();console.log("PASS "+store+" "+name+": 12 geometry combinations, 50px controls, centered icons and no overflow");
+  }finally{await b.close()}
+}
+
+await geometrySuite(chromium,"chromium");
+await geometrySuite(webkit,"webkit");
 const browser=await chromium.launch({headless:true});
 const failures=[];
 try{
@@ -86,7 +128,13 @@ try{
     assert.match(await page.locator("#downloadModal .download-list a").first().getAttribute("href"),/^https:\/\/cdn\.rustore\.ru/);
     await page.keyboard.press("Escape");
   }else if(store==="appgallery"){
-    await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).click();await page.locator("#delivery").getByRole("link",{name:"Скачать APK"}).waitFor({timeout:15000});assert.match(await page.locator("#delivery a").getAttribute("href"),/^https:\/\/appdl\.dbankcdn\.com/);
+    const selector=page.locator("#appgalleryRegion");
+    if(await selector.count()){
+      await selector.selectOption("cn");
+      await page.locator("#appgalleryRegionInfo").filter({hasText:"Страна каталога: CN"}).waitFor();
+      await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).waitFor();
+    }
+    await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).click();await page.locator("#delivery").getByRole("link",{name:"Скачать APK"}).waitFor({timeout:15000});assert.match(await page.locator("#delivery a").getAttribute("href"),/^https:\/\/appdl\.dbankcdn\.com/);if(await selector.count())assert.match(await page.locator("#appgalleryRegionInfo").innerText(),/Страна каталога: CN/);
   }else{
     await page.locator("#resolveButton").waitFor({state:"visible",timeout:15000});await page.locator("#resolveButton").click();const btn=page.locator("#variants [data-action=apks]").first();await btn.waitFor({timeout:15000});
     const pending=page.waitForEvent("download");await btn.click();const dl=await pending;assert.match(dl.suggestedFilename(),/\.apks$/);const p=await dl.path();const bundle=await JSZip.loadAsync(await readFile(p));assert.ok(bundle.file("meta.sai_v1.json"));const files=Object.keys(bundle.files).filter(n=>n.endsWith(".apk"));assert.equal(files.length,2);for(const n of files)assert.deepEqual(await bundle.file(n).async("nodebuffer"),apk);

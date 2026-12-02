@@ -20,3 +20,15 @@ test("RuStore download v2 normalizes actual response and never mixes versions",a
  let calls=[];const fetcher=async(url,init)=>{calls.push([String(url),init.method]);if(String(url).includes("overallInfo"))return Response.json({code:"OK",body:{...app,appId:123,appName:"Example"}});return Response.json({code:"OK",body:{versionCode:12,downloadUrls:[{url:"https://cdn.rustore.ru/base.apk",size:123},{url:"https://cdn.rustore.ru/config.apk",size:5}]}})};
  const r=await createAdapter("rustore",{},[],fetcher).resolve(pkg);assert.equal(r.format,"apks");assert.equal(r.files.length,2);assert.equal(calls[1][1],"POST");assert.match(calls[1][0],/v2\/download-link/);
 });
+
+test("AppGallery regional server must be confirmed; storefront is independent",async()=>{
+ const fetcher=async url=>{
+   assert.equal(new URL(url).searchParams.get("region"),"ru");
+   return Response.json({ok:true,app,requestedRegion:"ru",serverRegion:"ru",storefront:"US",delivery:{files:[{name:pkg+".apk",url:"https://appdl.dbankcdn.com/x.apk",size:42}]}});
+ };
+ assert.equal(parseCli(["--region","RU",pkg]).values.region,"ru");
+ assert.throws(()=>parseCli(["--region","arbitrary",pkg]));
+ const r=await createAdapter("appgallery",{region:"ru"},[],fetcher).resolve(pkg);
+ assert.equal(r.serverRegion,"ru");assert.equal(r.storefront,"US");
+ await assert.rejects(createAdapter("appgallery",{region:"cn"},[],async()=>Response.json({ok:true,app,storefront:"US"})).resolve(pkg),/not confirmed/);
+});
