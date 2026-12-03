@@ -1,7 +1,7 @@
 name: Published storefront acceptance
 on:
-  push:
-    branches: ['fix/production-search-reliability']
+  schedule:
+    - cron: '17 */6 * * *'
   workflow_dispatch:
 permissions:
   contents: read

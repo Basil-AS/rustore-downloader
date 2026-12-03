@@ -32,7 +32,8 @@ try{
    await page.locator('.app-card[data-package="'+pkg+'"]').first().waitFor({timeout:45000});
    const card=page.locator('.app-card[data-package="'+pkg+'"]').first();
    assert.ok(await card.isVisible());
-   if(q===pkg&&store!=="rustore")await page.locator("#appCard:not([hidden])").waitFor();
+   if(q===pkg&&store==="google-play")await page.locator("#resolveButton").waitFor();
+   if(q===pkg&&store==="appgallery")await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).waitFor();
    console.log(JSON.stringify({ok:true,store,profile:profile||"default",q,pkg,ms:Date.now()-start,status:await page.locator(store==="appgallery"?"#searchStatus":"#apiStatus").innerText(),requests:requests.slice(before)}));
   }catch(e){fail++;console.log(JSON.stringify({ok:false,store,profile:profile||"default",q,pkg,ms:Date.now()-start,status:await page.locator(store==="appgallery"?"#searchStatus":"#apiStatus").innerText().catch(()=>""),results:safe(await page.locator("#searchResults").innerText().catch(()=>"")),details:safe(await page.locator("#appCard").innerText({timeout:1000}).catch(()=>"")),error:safe(e.message),requests:requests.slice(before)}))}
   await page.locator("#clearSearch").click();

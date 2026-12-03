@@ -1,10 +1,9 @@
-import { $, dom, state, PACKAGE_RE } from "./common.js";
-import { setStatus, emptyState, hideModal, openPreview, updatePreview } from "./render.js";
-import { searchApps, getDetails, showDetails, showVersions, showComments, downloadApp, updateSuggestions, screenshots } from "./actions.js?v=20261202-1";
+import { $, dom, state, PACKAGE_RE } from "./common.js?v=20261203-7";
+import { setStatus, emptyState, hideModal, openPreview, updatePreview } from "./render.js?v=20261203-7";
+import { searchApps, getDetails, showDetails, showVersions, showComments, downloadApp, updateSuggestions, screenshots } from "./actions.js?v=20261203-7";
 
 const PACKAGE_PREFIX_RE = /^[a-zA-Z][\w]*(?:\.[\w]+)+\.$/;
 const PACKAGE_LIKE_RE = /^[a-zA-Z][\w]*(?:\.[\w]*)+$/;
-let searchTimer;
 let suggestionTimer;
 
 function transportReady() {
@@ -23,10 +22,16 @@ function transportLabel(mode) {
     })[mode] || mode || "API";
 }
 
-function resetStatus() {
+let healthGeneration=0;
+async function resetStatus() {
+    const generation=++healthGeneration;
     if (transportReady()) {
         const mode = window.RuStoreApi.getTransportMode?.();
-        setStatus(`API подключён: ${transportLabel(mode)}`, "ok");
+        if(mode!=="cloudflare-workers"&&mode!=="github-pages-via-cloudflare"){setStatus(`Транспорт: ${transportLabel(mode)}`, "neutral");return;}
+        setStatus("Проверка API…", "loading");
+        const health=await window.RuStoreApi.health();
+        if(generation!==healthGeneration||state.query||dom.searchInput.value.trim())return;
+        setStatus(health.ok?"Worker доступен":"Worker недоступен",health.ok?"ok":"error");
     } else {
         setStatus("Нужен API-прокси", "error");
     }
@@ -53,18 +58,17 @@ function scheduleSuggestions(query, delay = 180) {
     }, delay);
 }
 
-function scheduleSearch(query, delay = 550) {
-    clearTimeout(searchTimer);
-    if (query.length < 2) return;
-    searchTimer = setTimeout(() => {
-        if (dom.searchInput.value.trim() === query) searchApps(query);
-    }, delay);
+function submitSearch() {
+    ++healthGeneration;
+    closeSuggestions();
+    const query=dom.searchInput.value.trim();
+    if(query.length>=2)void searchApps(query);
 }
+$("#submitSearch").addEventListener("click",submitSearch);
 
 dom.searchInput.addEventListener("input", () => {
     const query = dom.searchInput.value.trim();
     dom.clearSearch.classList.toggle("hidden", !query);
-    clearTimeout(searchTimer);
     clearTimeout(suggestionTimer);
     state.searchController?.abort();
     state.searchController = null;
@@ -84,8 +88,10 @@ dom.searchInput.addEventListener("input", () => {
         return;
     }
 
+    // Suggestions are optional; actual search runs only on explicit submit.
     scheduleSuggestions(query);
-    scheduleSearch(query, PACKAGE_RE.test(query) || PACKAGE_PREFIX_RE.test(query) ? 350 : 550);
+    emptyState("Готов к поиску", "Нажмите «Найти» или Enter.");
+    setStatus("Готов к поиску");
 });
 
 dom.searchInput.addEventListener("focus", () => {
@@ -96,9 +102,7 @@ dom.searchInput.addEventListener("focus", () => {
 dom.searchInput.addEventListener("keydown", event => {
     if (event.key === "Enter") {
         event.preventDefault();
-        clearTimeout(searchTimer);
-        closeSuggestions();
-        if (dom.searchInput.value.trim().length >= 2) searchApps(dom.searchInput.value);
+        submitSearch();
     } else if (event.key === "Escape") {
         closeSuggestions();
         dom.searchInput.blur();
@@ -118,7 +122,6 @@ dom.suggestions.addEventListener("click", event => {
     const query = exactPackage || button.dataset.suggestion;
     dom.searchInput.value = query;
     dom.clearSearch.classList.remove("hidden");
-    clearTimeout(searchTimer);
     closeSuggestions();
     searchApps(query);
 });
@@ -130,7 +133,7 @@ document.addEventListener("click", async event => {
     if (example) {
         dom.searchInput.value = example.dataset.example;
         dom.searchInput.dispatchEvent(new Event("input"));
-        dom.searchInput.focus();
+        submitSearch();
         return;
     }
     const preview = event.target.closest("[data-preview-index]");
@@ -178,3 +181,6 @@ resetStatus();
 if (!transportReady()) {
     emptyState("Нужен серверный транспорт", "Для GitHub Pages должен быть доступен подключённый Cloudflare Worker.");
 }
+
+const initialPackage=new URLSearchParams(location.search).get("package");
+if(initialPackage&&PACKAGE_RE.test(initialPackage)){dom.searchInput.value=initialPackage;dom.clearSearch.classList.remove("hidden");submitSearch();}

@@ -61,6 +61,7 @@ async function handleApi(request) {
   }
 
   const incoming = new URL(request.url);
+  if(incoming.pathname==="/api/health"&&request.method==="GET"){const headers=new Headers({"Content-Type":"application/json","Cache-Control":"no-store"});applyCors(headers,cors);return new Response(JSON.stringify({ok:true,store:"rustore",upstreamChecked:false}),{headers});}
   const upstreamPath = incoming.pathname.slice(4) || "/";
   if (!ALLOWED_PATHS.some(pattern => pattern.test(upstreamPath))) {
     return jsonError("Endpoint not allowed", 403, cors);
@@ -85,7 +86,7 @@ async function handleApi(request) {
       method: request.method,
       headers,
       body: request.method === "POST" ? await request.arrayBuffer() : undefined,
-      redirect: "manual"
+      redirect: "manual", signal: AbortSignal.timeout(15000)
     });
   } catch {
     return jsonError("RuStore API unavailable", 502, cors);
@@ -99,7 +100,7 @@ async function handleApi(request) {
   );
   responseHeaders.set(
     "Cache-Control",
-    request.method === "GET" ? "public, max-age=60" : "no-store"
+    "no-store"
   );
   responseHeaders.set("X-Content-Type-Options", "nosniff");
   applyCors(responseHeaders, cors);

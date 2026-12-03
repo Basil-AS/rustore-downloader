@@ -30,12 +30,11 @@ export function initFamily(){
   const apply=()=>{const mode=pref==="auto"?(media.matches?"dark":"light"):pref;root.dataset.theme=mode;theme.textContent=mode==="dark"?"☀":"☾";theme.setAttribute("aria-label",`Тема: ${pref==="auto"?"системная":pref==="dark"?"тёмная":"светлая"}. Переключить`);theme.title=theme.getAttribute("aria-label")};
   if(!["auto","light","dark"].includes(pref))pref="auto";apply();theme.addEventListener("click",()=>{pref=root.dataset.theme==="dark"?"light":"dark";try{localStorage.setItem("apk-family-theme",pref)}catch{}apply()});media.addEventListener("change",apply);
   const d=dialog(config),trigger=document.querySelector("#familyToolsButton");trigger.addEventListener("click",()=>d.showModal());d.addEventListener("close",()=>trigger.focus());
-  const input=document.querySelector("#searchInput"),submit=document.querySelector("#submitSearch");
-  if(store!=="appgallery")submit.addEventListener("click",()=>input.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true})));
+  const input=document.querySelector("#searchInput");
   let selected="";
   const updateLinks=()=>{const pkg=PACKAGE.test(input.value.trim())?input.value.trim():selected;for(const a of document.querySelectorAll(".family-stores a")){const u=new URL(a.dataset.base);if(PACKAGE.test(pkg)&&a.getAttribute("aria-current")!=="page")u.searchParams.set("package",pkg);a.href=u.href}if(store==="appgallery")document.querySelector("#clearSearch").classList.toggle("hidden",!input.value)};
   input.addEventListener("input",()=>{selected="";updateLinks()});document.addEventListener("click",e=>{const card=e.target.closest(".app-card[data-package]");if(card&&e.target.closest(".download-btn"))selected=card.dataset.package||"";if(e.target.closest("#clearSearch"))selected="";queueMicrotask(updateLinks)});updateLinks();
-  if(store!=="google-play"){const pkg=new URLSearchParams(location.search).get("package");if(pkg&&PACKAGE.test(pkg)){input.value=pkg;input.dispatchEvent(new Event("input",{bubbles:true}));if(store==="appgallery")document.querySelector("#searchForm").requestSubmit()}}
+  // Each store owns its submit handler and URL-package bootstrap. The shared UI must not issue API requests.
   document.addEventListener("keydown",e=>{if(e.key==="/"&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!d.open&&!e.target.closest("input,textarea,select,button,[contenteditable=true]")){e.preventDefault();input.focus()}});
 }
 if(typeof document!=="undefined")initFamily();

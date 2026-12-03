@@ -36,6 +36,7 @@ async function mock(route){
   const proto=body=>route.fulfill({status:200,headers,contentType:"application/x-protobuf",body});
   if(u.origin===worker||u.hostname==="api.rustore.ru"){
     if(store==="rustore"){
+      if(path==="/api/health")return json({ok:true,store:"rustore"});
       const row={...app,appId:123,appName,shortDescription:"Fixture",fileSize:apk.length,averageUserRating:4.5,totalRatings:10};
       if(path.includes("suggest"))return json(path.includes("/v1/")?{suggests:[]}:{code:"OK",body:[]});
       if(path.includes("overallInfo"))return json({code:"OK",body:row});
@@ -123,7 +124,9 @@ try{
   await page.locator("#searchInput").fill("Fixture App");await page.locator("#submitSearch").click();
   await page.locator(".app-card").first().waitFor({timeout:20000});assert.match(await page.locator(".app-card").first().innerText(),/Fixture App/);
   await page.locator("#searchInput").fill(pkg);await page.locator("#submitSearch").click();
-  await page.locator(".app-card").first().waitFor({timeout:20000});
+  await page.locator(`.app-card[data-package="${pkg}"]`).first().waitFor({timeout:20000});
+  if(store==="google-play")await page.locator("#resolveButton").waitFor({state:"visible"});
+  if(store==="appgallery")await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).waitFor();
   if(store==="rustore"){
     await page.locator(".app-card [data-action=download]").first().click();await page.locator("#downloadModal.show .download-list a").waitFor({timeout:15000});
     assert.match(await page.locator("#downloadModal .download-list a").first().getAttribute("href"),/^https:\/\/cdn\.rustore\.ru/);
