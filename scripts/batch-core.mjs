@@ -126,7 +126,7 @@ async function exists(p){try{return(await stat(p)).isFile()}catch(e){if(e.code==
 async function fileHash(p,algorithm){const h=createHash(algorithm);for await(const chunk of createReadStream(p))h.update(chunk);return h.digest("hex")}
 // Portable ZIP/APK validation and stored APKS writer. No subprocesses or external packages.
 // Read central directory (including ZIP64); APK signing blocks between data and directory are allowed.
-const ZIP32=0xffffffff, ZIP16=0xffff, ZIP_LIMIT=64*1024**3, ZIP_ENTRIES=200000;
+const ZIP32=0xffffffff, ZIP16=0xffff, ZIP_LIMIT=64*1024**3, ZIP_ENTRIES=200000, ZIP_DIRECTORY_LIMIT=128*1024**2;
 const crcTable=Uint32Array.from({length:256},(_,i)=>{let n=i;for(let j=0;j<8;j++)n=(n>>>1)^((n&1)?0xedb88320:0);return n>>>0});
 export function zipCrc32(chunk,previous=0){
   if(typeof zlib.crc32==="function")return zlib.crc32(chunk,previous);
@@ -162,7 +162,7 @@ async function scanZip(path,requireManifest){
       count=zip64Number(z,32);zipCheck(zip64Number(z,24)===count,"inconsistent ZIP64 entry count");
       centralSize=zip64Number(z,40);centralOffset=zip64Number(z,48);centralEnd=p;
     }else zipCheck(e.readUInt16LE(8)===count,"inconsistent entry count");
-    zipCheck(count<=ZIP_ENTRIES&&centralOffset+centralSize===centralEnd,"central directory bounds or entry limit");
+    zipCheck(count<=ZIP_ENTRIES&&centralSize<=ZIP_DIRECTORY_LIMIT&&centralOffset+centralSize===centralEnd,"central directory bounds or entry limit");
     let cursor=centralOffset,total=0,manifest=false;const entries=[],names=new Set();
     for(let i=0;i<count;i++){
       const c=await zipRead(fd,cursor,46,centralEnd);zipCheck(c.readUInt32LE(0)===0x02014b50,"bad central header");
@@ -213,7 +213,7 @@ export async function writeStoredZip(path,files){
   async function write(b){let p=0;while(p<b.length){const r=await fd.write(b,p,b.length-p,offset);zipCheck(r.bytesWritten>0,"write failed");p+=r.bytesWritten;offset+=r.bytesWritten;zipCheck(offset<=ZIP_LIMIT,"archive size limit")}}
   try{
     for(const file of files){
-      const name=Buffer.from(file.name,"utf8");zipCheck(name.length>0&&name.length<=ZIP16&&!/[\\/\\x00]/.test(file.name)&&file.name!=="."&&file.name!==".."&&!names.has(file.name),"unsafe or duplicate output entry");names.add(file.name);
+      const name=Buffer.from(file.name,"utf8");zipCheck(name.length>0&&name.length<=ZIP16&&!file.name.includes("/")&&!file.name.includes("\\")&&!file.name.includes("\0")&&file.name!=="."&&file.name!==".."&&!names.has(file.name),"unsafe or duplicate output entry");names.add(file.name);
       const memory=Buffer.isBuffer(file.data)?file.data:null,source=()=>memory?Readable.from([memory]):createReadStream(file.path);
       let size=0,crc=0;for await(const chunk of source()){size+=chunk.length;zipCheck(size<=ZIP_LIMIT,"entry size limit");crc=zipCrc32(chunk,crc)}
       const local=offset,large=size>=ZIP32,far=local>=ZIP32,lx=extra64(large?[size,size]:[]),cx=extra64([...(large?[size,size]:[]),...(far?[local]:[])]);
@@ -222,7 +222,7 @@ export async function writeStoredZip(path,files){
       let actual=0,actualCrc=0;for await(const chunk of source()){actual+=chunk.length;actualCrc=zipCrc32(chunk,actualCrc);await write(chunk)}zipCheck(actual===size&&actualCrc===crc,"input changed during packaging");
       const c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50);c.writeUInt16LE(45,4);c.writeUInt16LE(large||far?45:20,6);c.writeUInt16LE(0x800,8);c.writeUInt16LE(33,14);c.writeUInt32LE(crc,16);c.writeUInt32LE(large?ZIP32:size,20);c.writeUInt32LE(large?ZIP32:size,24);c.writeUInt16LE(name.length,28);c.writeUInt16LE(cx.length,30);c.writeUInt32LE(far?ZIP32:local,42);central.push(c,name,cx);
     }
-    const start=offset;for(const b of central)await write(b);const length=offset-start,count=files.length,large=count>=ZIP16||start>=ZIP32||length>=ZIP32;
+    const start=offset;for(const b of central)await write(b);zipCheck(offset-start<=ZIP_DIRECTORY_LIMIT,"central directory size limit");const length=offset-start,count=files.length,large=count>=ZIP16||start>=ZIP32||length>=ZIP32;
     if(large){
       const p=offset,z=Buffer.alloc(56);z.writeUInt32LE(0x06064b50);put64(z,4,44);z.writeUInt16LE(45,12);z.writeUInt16LE(45,14);put64(z,24,count);put64(z,32,count);put64(z,40,length);put64(z,48,start);await write(z);
       const loc=Buffer.alloc(20);loc.writeUInt32LE(0x07064b50);put64(loc,8,p);loc.writeUInt32LE(1,16);await write(loc);
