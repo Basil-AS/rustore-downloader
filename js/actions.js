@@ -1,12 +1,12 @@
-import { api, PACKAGE_RE, detailsCache, state, dom, $, escapeHtml, formatDate, formatNumber, mergeApp, deduplicateApps } from "./common.js?v=20261203-7";
-import { setStatus, emptyState, loadingState, showError, cardMarkup, showModal } from "./render.js?v=20261203-7";
+import { api, PACKAGE_RE, detailsCache, state, dom, $, escapeHtml, formatDate, formatNumber, mergeApp, deduplicateApps } from "./common.js";
+import { setStatus, emptyState, loadingState, showError, cardMarkup, showModal } from "./render.js";
 
 const PACKAGE_PREFIX_RE = /^[a-zA-Z][\w]*(?:\.[\w]+)+\.$/;
 const PACKAGE_LIKE_RE = /^[a-zA-Z][\w]*(?:\.[\w]*)+$/;
 const SEARCH_PAGE_SIZE = 12;
 const MAX_VISIBLE_PER_PAGE = SEARCH_PAGE_SIZE;
 const PACKAGE_PREFIX_PAGE_SIZE = 50;
-const MAX_PACKAGE_PREFIX_PAGES = 4;
+const MAX_PACKAGE_PREFIX_PAGES = 12;
 
 function normalizeSearch(value) {
     return String(value || "").normalize("NFKC").toLocaleLowerCase("ru-RU").trim();
@@ -219,8 +219,8 @@ export async function searchApps(query, append = false) {
     }
 }
 
-export async function getDetails(packageName) {
-    if (detailsCache.has(packageName)) return detailsCache.get(packageName);
+export async function getDetails(packageName, {fresh=false}={}) {
+    if (!fresh && detailsCache.has(packageName)) return detailsCache.get(packageName);
     const details = (await api.info(packageName)).body;
     if (!details || normalizeSearch(details.packageName) !== normalizeSearch(packageName)) throw new Error("RuStore не вернул точную карточку приложения");
     const app = mergeApp({ packageName }, details);
@@ -295,7 +295,7 @@ export async function downloadApp(packageName) {
     content.innerHTML = '<div class="modal-loading"><span class="spinner"></span> Получаем ссылки…</div>';
     showModal("downloadModal");
     try {
-        const app = await getDetails(packageName);
+        const app = await getDetails(packageName,{fresh:true});
         let entries = [];
         try { entries = downloadEntries(await api.downloadV2(app.appId)); }
         catch (error) { console.warn("RuStore v2 недоступен, используем v1", error?.message); }

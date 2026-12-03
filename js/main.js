@@ -1,5 +1,5 @@
-import { $, dom, state, PACKAGE_RE } from "./common.js?v=20261203-7";
-import { setStatus, emptyState, hideModal, openPreview, updatePreview } from "./render.js?v=20261203-7";
+import { $, dom, state, PACKAGE_RE } from "./common.js";
+import { setStatus, emptyState, hideModal, openPreview, updatePreview } from "./render.js";
 import { searchApps, getDetails, showDetails, showVersions, showComments, downloadApp, updateSuggestions, screenshots } from "./actions.js?v=20261203-7";
 
 const PACKAGE_PREFIX_RE = /^[a-zA-Z][\w]*(?:\.[\w]+)+\.$/;
