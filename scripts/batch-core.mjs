@@ -5,9 +5,9 @@ import { readFile,writeFile,mkdir,rename,rm,stat,open } from "node:fs/promises";
 import { createReadStream,createWriteStream } from "node:fs";
 import { createHash,webcrypto } from "node:crypto";
 import { resolve,join,basename } from "node:path";
-import { spawn,execFileSync } from "node:child_process";
+import * as zlib from "node:zlib";
 import { pipeline } from "node:stream/promises";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import { createContext,runInContext } from "node:vm";
 import { setTimeout as sleep } from "node:timers/promises";
 export const ORIGINS=Object.freeze({rustore:"https://rustore-downloader.basil-as.workers.dev","google-play":"https://google-play-downloader.basil-as.workers.dev",appgallery:"https://appgallery-downloader.basil-as.workers.dev"});
@@ -124,11 +124,116 @@ export function createAdapter(store,opts={},sources=[],fetcher=fetch){
 }
 async function exists(p){try{return(await stat(p)).isFile()}catch(e){if(e.code==="ENOENT")return false;throw e}}
 async function fileHash(p,algorithm){const h=createHash(algorithm);for await(const chunk of createReadStream(p))h.update(chunk);return h.digest("hex")}
-function runTool(command,args,timeout=120000){return new Promise((ok,fail)=>{const p=spawn(command,args,{stdio:"ignore"});let timer=setTimeout(()=>p.kill("SIGKILL"),timeout);p.on("error",e=>{clearTimeout(timer);fail(e)});p.on("exit",code=>{clearTimeout(timer);code===0?ok():fail(new Error(command+" validation failed"))})})}
+// Portable ZIP/APK validation and stored APKS writer. No subprocesses or external packages.
+// Read central directory (including ZIP64); APK signing blocks between data and directory are allowed.
+const ZIP32=0xffffffff, ZIP16=0xffff, ZIP_LIMIT=64*1024**3, ZIP_ENTRIES=200000, ZIP_DIRECTORY_LIMIT=128*1024**2;
+const crcTable=Uint32Array.from({length:256},(_,i)=>{let n=i;for(let j=0;j<8;j++)n=(n>>>1)^((n&1)?0xedb88320:0);return n>>>0});
+export function zipCrc32(chunk,previous=0){
+  if(typeof zlib.crc32==="function")return zlib.crc32(chunk,previous);
+  let c=(previous^ZIP32)>>>0;for(const b of chunk)c=(crcTable[(c^b)&255]^(c>>>8))>>>0;return(c^ZIP32)>>>0;
+}
+function zipCheck(ok,message){if(!ok)throw new Error("Invalid ZIP: "+message)}
+function zip64Number(b,p){zipCheck(p+8<=b.length,"truncated ZIP64 value");const n=b.readBigUInt64LE(p);zipCheck(n<=BigInt(Number.MAX_SAFE_INTEGER),"ZIP64 value too large");return Number(n)}
+async function zipRead(fd,offset,length,limit){
+  zipCheck(Number.isSafeInteger(offset)&&Number.isSafeInteger(length)&&offset>=0&&length>=0&&offset+length<=limit,"record out of bounds");
+  const b=Buffer.alloc(length);let n=0;while(n<length){const r=await fd.read(b,n,length-n,offset+n);zipCheck(r.bytesRead>0,"truncated file");n+=r.bytesRead}return b;
+}
+function zipExtra64(extra,fields){
+  if(!fields.some(Boolean))return [];
+  for(let i=0;i+4<=extra.length;){const id=extra.readUInt16LE(i),size=extra.readUInt16LE(i+2);i+=4;zipCheck(i+size<=extra.length,"truncated extra field");if(id===1){const x=extra.subarray(i,i+size);let p=0;return fields.map(needed=>{if(!needed)return null;const n=zip64Number(x,p);p+=8;return n})}i+=size}
+  throw new Error("Invalid ZIP: missing ZIP64 extra field");
+}
+async function scanZip(path,requireManifest){
+  const fd=await open(path,"r");
+  try{
+    const {size}=await fd.stat();zipCheck(size>=22&&size<=ZIP_LIMIT,"unsupported file size");
+    const tailOffset=Math.max(0,size-65557),tail=await zipRead(fd,tailOffset,size-tailOffset,size);
+    let at=-1;
+    for(let i=tail.length-22;i>=0;i--){if(tail.readUInt32LE(i)===0x06054b50&&i+22+tail.readUInt16LE(i+20)===tail.length){at=i;break}}
+    zipCheck(at>=0,"missing end of central directory");const e=tail.subarray(at),eoff=tailOffset+at;
+    zipCheck(e.readUInt16LE(4)===0&&e.readUInt16LE(6)===0,"multi-disk archive");
+    let count=e.readUInt16LE(10),centralSize=e.readUInt32LE(12),centralOffset=e.readUInt32LE(16),centralEnd=eoff;
+    if(count===ZIP16||centralSize===ZIP32||centralOffset===ZIP32){
+      const loc=await zipRead(fd,eoff-20,20,size);
+      zipCheck(loc.readUInt32LE(0)===0x07064b50&&loc.readUInt32LE(4)===0&&loc.readUInt32LE(16)===1,"invalid ZIP64 locator");
+      const p=zip64Number(loc,8),z=await zipRead(fd,p,56,size);
+      zipCheck(z.readUInt32LE(0)===0x06064b50&&zip64Number(z,4)>=44&&p+12+zip64Number(z,4)===eoff-20,"invalid ZIP64 end record");
+      zipCheck(z.readUInt32LE(16)===0&&z.readUInt32LE(20)===0,"multi-disk ZIP64");
+      count=zip64Number(z,32);zipCheck(zip64Number(z,24)===count,"inconsistent ZIP64 entry count");
+      centralSize=zip64Number(z,40);centralOffset=zip64Number(z,48);centralEnd=p;
+    }else zipCheck(e.readUInt16LE(8)===count,"inconsistent entry count");
+    zipCheck(count<=ZIP_ENTRIES&&centralSize<=ZIP_DIRECTORY_LIMIT&&centralOffset+centralSize===centralEnd,"central directory bounds or entry limit");
+    let cursor=centralOffset,total=0,manifest=false;const entries=[],names=new Set();
+    for(let i=0;i<count;i++){
+      const c=await zipRead(fd,cursor,46,centralEnd);zipCheck(c.readUInt32LE(0)===0x02014b50,"bad central header");
+      const flags=c.readUInt16LE(8),method=c.readUInt16LE(10),crc=c.readUInt32LE(16),nl=c.readUInt16LE(28),xl=c.readUInt16LE(30),cl=c.readUInt16LE(32);
+      zipCheck(!(flags&0x2041)&&(method===0||method===8)&&c.readUInt16LE(34)===0,"encrypted, multi-disk or unsupported compression");
+      let compressed=c.readUInt32LE(20),plain=c.readUInt32LE(24),local=c.readUInt32LE(42);
+      const data=await zipRead(fd,cursor+46,nl+xl+cl,centralEnd);cursor+=46+data.length;
+      const name=data.subarray(0,nl),key=name.toString("hex");
+      zipCheck(nl>0&&!name.includes(0)&&!names.has(key),"empty or duplicate entry");names.add(key);
+      const z=zipExtra64(data.subarray(nl,nl+xl),[plain===ZIP32,compressed===ZIP32,local===ZIP32]);
+      plain=z[0]??plain;compressed=z[1]??compressed;local=z[2]??local;
+      total+=plain;zipCheck(total<=ZIP_LIMIT&&(method!==0||plain===compressed),"uncompressed size limit or stored size mismatch");
+      const l=await zipRead(fd,local,30,centralOffset);
+      zipCheck(l.readUInt32LE(0)===0x04034b50&&l.readUInt16LE(6)===flags&&l.readUInt16LE(8)===method,"local header mismatch");
+      const ln=l.readUInt16LE(26),lx=l.readUInt16LE(28),localData=await zipRead(fd,local+30,ln+lx,centralOffset);
+      zipCheck(localData.subarray(0,ln).equals(name),"local filename mismatch");
+      if(!(flags&8)){
+        let lc=l.readUInt32LE(18),lp=l.readUInt32LE(22);
+        const zz=zipExtra64(localData.subarray(ln),[lp===ZIP32,lc===ZIP32]);lp=zz[0]??lp;lc=zz[1]??lc;
+        zipCheck(l.readUInt32LE(14)===crc&&lc===compressed&&lp===plain,"local CRC or size mismatch");
+      }
+      const start=local+30+ln+lx,end=start+compressed;
+      zipCheck(end<=centralOffset,"entry data out of bounds");
+      if(name.equals(Buffer.from("AndroidManifest.xml"))&&plain>0)manifest=true;
+      entries.push({name:name.toString("utf8"),local,start,end,compressed,plain,method,crc});
+    }
+    zipCheck(cursor===centralEnd,"central directory size mismatch");
+    entries.sort((a,b)=>a.local-b.local);
+    for(let i=1;i<entries.length;i++)zipCheck(entries[i-1].end<=entries[i].local,"overlapping entries");
+    if(requireManifest)zipCheck(manifest,"AndroidManifest.xml missing or empty");
+    for(const entry of entries){
+      let bytes=0,crc=0;
+      const sink=new Writable({write(chunk,enc,done){bytes+=chunk.length;if(bytes>entry.plain)return done(new Error("Invalid ZIP: uncompressed size exceeded"));crc=zipCrc32(chunk,crc);done()}});
+      const source=entry.compressed?createReadStream(path,{start:entry.start,end:entry.end-1}):Readable.from([]);
+      if(entry.method===8){const inflate=zlib.createInflateRaw();await pipeline(source,inflate,sink);zipCheck(inflate.bytesWritten===entry.compressed,"compressed size mismatch")}
+      else await pipeline(source,sink);
+      zipCheck(bytes===entry.plain&&crc===entry.crc,"CRC32 or uncompressed size mismatch");
+    }
+    return entries.map(({name,plain,crc})=>({name,size:plain,crc}));
+  }finally{await fd.close()}
+}
+export async function verifyZip(path,{requireManifest=false}={}){return scanZip(path,requireManifest)}
+function put64(b,p,n){b.writeBigUInt64LE(BigInt(n),p)}
+function extra64(values){if(!values.length)return Buffer.alloc(0);const b=Buffer.alloc(4+8*values.length);b.writeUInt16LE(1);b.writeUInt16LE(8*values.length,2);values.forEach((v,i)=>put64(b,4+8*i,v));return b}
+export async function writeStoredZip(path,files){
+  zipCheck(files.length>0&&files.length<=ZIP_ENTRIES,"entry count limit");
+  const fd=await open(path,"wx");let offset=0,success=false;const central=[],names=new Set();
+  async function write(b){let p=0;while(p<b.length){const r=await fd.write(b,p,b.length-p,offset);zipCheck(r.bytesWritten>0,"write failed");p+=r.bytesWritten;offset+=r.bytesWritten;zipCheck(offset<=ZIP_LIMIT,"archive size limit")}}
+  try{
+    for(const file of files){
+      const name=Buffer.from(file.name,"utf8");zipCheck(name.length>0&&name.length<=ZIP16&&!file.name.includes("/")&&!file.name.includes("\\")&&!file.name.includes("\0")&&file.name!=="."&&file.name!==".."&&!names.has(file.name),"unsafe or duplicate output entry");names.add(file.name);
+      const memory=Buffer.isBuffer(file.data)?file.data:null,source=()=>memory?Readable.from([memory]):createReadStream(file.path);
+      let size=0,crc=0;for await(const chunk of source()){size+=chunk.length;zipCheck(size<=ZIP_LIMIT,"entry size limit");crc=zipCrc32(chunk,crc)}
+      const local=offset,large=size>=ZIP32,far=local>=ZIP32,lx=extra64(large?[size,size]:[]),cx=extra64([...(large?[size,size]:[]),...(far?[local]:[])]);
+      const l=Buffer.alloc(30);l.writeUInt32LE(0x04034b50);l.writeUInt16LE(large?45:20,4);l.writeUInt16LE(0x800,6);l.writeUInt16LE(33,12);l.writeUInt32LE(crc,14);l.writeUInt32LE(large?ZIP32:size,18);l.writeUInt32LE(large?ZIP32:size,22);l.writeUInt16LE(name.length,26);l.writeUInt16LE(lx.length,28);
+      await write(l);await write(name);await write(lx);
+      let actual=0,actualCrc=0;for await(const chunk of source()){actual+=chunk.length;actualCrc=zipCrc32(chunk,actualCrc);await write(chunk)}zipCheck(actual===size&&actualCrc===crc,"input changed during packaging");
+      const c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50);c.writeUInt16LE(45,4);c.writeUInt16LE(large||far?45:20,6);c.writeUInt16LE(0x800,8);c.writeUInt16LE(33,14);c.writeUInt32LE(crc,16);c.writeUInt32LE(large?ZIP32:size,20);c.writeUInt32LE(large?ZIP32:size,24);c.writeUInt16LE(name.length,28);c.writeUInt16LE(cx.length,30);c.writeUInt32LE(far?ZIP32:local,42);central.push(c,name,cx);
+    }
+    const start=offset;for(const b of central)await write(b);zipCheck(offset-start<=ZIP_DIRECTORY_LIMIT,"central directory size limit");const length=offset-start,count=files.length,large=count>=ZIP16||start>=ZIP32||length>=ZIP32;
+    if(large){
+      const p=offset,z=Buffer.alloc(56);z.writeUInt32LE(0x06064b50);put64(z,4,44);z.writeUInt16LE(45,12);z.writeUInt16LE(45,14);put64(z,24,count);put64(z,32,count);put64(z,40,length);put64(z,48,start);await write(z);
+      const loc=Buffer.alloc(20);loc.writeUInt32LE(0x07064b50);put64(loc,8,p);loc.writeUInt32LE(1,16);await write(loc);
+    }
+    const e=Buffer.alloc(22);e.writeUInt32LE(0x06054b50);e.writeUInt16LE(large?ZIP16:count,8);e.writeUInt16LE(large?ZIP16:count,10);e.writeUInt32LE(large?ZIP32:length,12);e.writeUInt32LE(large?ZIP32:start,16);await write(e);success=true;
+  }finally{await fd.close();if(!success)await rm(path,{force:true})}
+}
 async function valid(p,f){
   try{const s=await stat(p);if(!s.isFile()||s.size<=0||(f.size&&s.size!==f.size))return false;
     if(f.digest&&await fileHash(p,f.digest.algorithm)!==f.digest.hex)return false;
-    if(f.kind==="apk"){await runTool("unzip",["-tq",p]);const m=execFileSync("unzip",["-p",p,"AndroidManifest.xml"],{stdio:["ignore","pipe","ignore"],maxBuffer:8*1024*1024,timeout:30000});if(!m.length)return false}
+    if(f.kind==="apk")await verifyZip(p,{requireManifest:true});
     else if(!f.size&&!f.digest)return false;
     return true
   }catch{return false}
@@ -162,11 +267,14 @@ async function transfer(result,file,folder){
 }
 async function archive(result,folder,paths){
   if(result.format!=="apks")return;
-  const apk=paths.filter(p=>p.endsWith(".apk")),name=`${result.app.packageName}-${result.app.versionCode||partName(result.app.versionName)}.apks`,out=join(folder,name),temp=join(folder,"."+name+".tmp.zip"),meta=join(folder,"meta.sai_v1.json");
-  await writeFile(meta,JSON.stringify({label:result.app.name,version_name:result.app.versionName||"",version_code:result.app.versionCode||0},null,2));
-  try{await rm(temp,{force:true});await runTool("zip",["-q","-0","-j",temp,...apk,meta],300000);await runTool("unzip",["-tq",temp],300000);await rename(temp,out);console.log("  APKS",name)}finally{await rm(temp,{force:true});await rm(meta,{force:true})}
+  const apk=paths.filter(p=>p.endsWith(".apk")),name=result.app.packageName+"-"+(result.app.versionCode||partName(result.app.versionName))+".apks",out=join(folder,name),temp=join(folder,"."+name+"."+webcrypto.randomUUID()+".tmp");
+  const meta=Buffer.from(JSON.stringify({label:result.app.name,version_name:result.app.versionName||"",version_code:result.app.versionCode||0},null,2));
+  try{
+    await writeStoredZip(temp,[...apk.map(path=>({name:basename(path),path})),{name:"meta.sai_v1.json",data:meta}]);
+    await verifyZip(temp);await rename(temp,out);console.log("  APKS",name);
+  }finally{await rm(temp,{force:true})}
 }
-async function download(adapter,pkg,root,store){
+export async function download(adapter,pkg,root,store){
   for(let attempt=0;attempt<4;attempt++){
     try{
       const r=await adapter.resolve(pkg),version=partName(`${r.app.versionName||"version"}${r.app.versionCode?"-"+r.app.versionCode:""}`);
@@ -178,7 +286,7 @@ async function download(adapter,pkg,root,store){
   }
 }
 function help(store){return `APK Downloader / ${store}
-Node.js 22+; unzip and zip in PATH.
+Node.js 22+ only. Windows, macOS, Linux; no external ZIP tools or npm packages.
 
   node download.mjs [download] PACKAGE [PACKAGE ...] [--output DIR]
   node download.mjs --file packages.txt --output ./apk
@@ -220,9 +328,8 @@ export async function run(store,sources,argv=process.argv.slice(2)){
     let list=args.flatMap(parsePackages);
     for(const f of values.file||[])list.push(...parsePackages(await readFile(f,"utf8")));
     if(values.failed)list.push(...parsePackages(await readFile(report,"utf8")));
-    if(!list.length&&!values.file&&!values.failed){if(process.stdin.isTTY)console.log("Paste package names, then Ctrl-D (EOF):");let chunks=[];for await(const c of process.stdin)chunks.push(c);list.push(...parsePackages(Buffer.concat(chunks).toString("utf8")))}
+    if(!list.length&&!values.file&&!values.failed){if(process.stdin.isTTY)console.log("Paste package names, then "+(process.platform==="win32"?"Ctrl-Z, Enter":"Ctrl-D")+" (EOF):");let chunks=[];for await(const c of process.stdin)chunks.push(c);list.push(...parsePackages(Buffer.concat(chunks).toString("utf8")))}
     list=[...new Set(list)];if(!list.length)throw new Error("No package names");if(list.some(p=>!PACKAGE.test(p)))throw new Error("Invalid Android package name");
-    for(const cmd of ["unzip","zip"]){try{execFileSync(cmd,["-v"],{stdio:"ignore",timeout:10000})}catch{throw new Error(cmd+" is required in PATH")}}
     await mkdir(root,{recursive:true});let failed=[],success=0;
     for(const[i,pkg]of list.entries()){
       await atomic(report,[...failed,...list.slice(i)].join("\n")+"\n");console.log(`\n[${i+1}/${list.length}] ${pkg}`);

@@ -193,7 +193,7 @@ The three repositories share `js/family.js`, `tests/family.test.mjs` and `script
 
 В веб-интерфейсе нажмите **API и скрипты**. Вкладка API содержит реальные маршруты этого магазина, примеры curl и ограничения протокола. Вкладка «Пакетная загрузка» даёт самостоятельный файл [download.mjs](https://basil-as.github.io/rustore-downloader/download.mjs) с общим CLI для всех трёх магазинов.
 
-Требуются Node.js 22+ и `zip` / `unzip`; установка npm-пакетов не нужна. Файл Google Play включает собственный проверенный браузерный протокол проекта, а не обращается к произвольному стороннему прокси.
+Требуется только Node.js 22+ (Windows, macOS, Linux). `zip`, `unzip`, Git Bash, WSL и npm-пакеты не нужны. APK проверяются потоково (ZIP/ZIP64, CRC32 и AndroidManifest.xml); APKS собирается средствами Node.js без изменения APK. Файл Google Play включает собственный проверенный браузерный протокол проекта, а не обращается к произвольному стороннему прокси.
 
 ```bash
 node download.mjs com.vkontakte.android --output ./apk
