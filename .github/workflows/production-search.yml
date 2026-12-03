@@ -1,7 +1,7 @@
 name: Published storefront acceptance
 on:
-  schedule:
-    - cron: '17 */6 * * *'
+  push:
+    branches: ['verify/published-family-2.0.4']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,4 +21,11 @@ jobs:
       - run: |
           npm install --prefix "$RUNNER_TEMP/production-browser" --no-audit --no-fund playwright@1.56.1
           "$RUNNER_TEMP/production-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Confirm new published HTML and Worker are live
+        run: |
+          for i in $(seq 1 36); do
+            if curl -fsS "https://basil-as.github.io/${{ matrix.store }}-downloader/?verify=2.0.4" | grep -q 'family-ui.js?v=2.0.4'; then break; fi
+            if [ "$i" = 36 ]; then exit 1; fi
+            sleep 5
+          done
       - run: NODE_PATH="$RUNNER_TEMP/production-browser/node_modules" node scripts/ui-production.mjs ${{ matrix.store }}
