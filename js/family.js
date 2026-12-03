@@ -1,5 +1,5 @@
 // Shared by RuStore, Google Play and AppGallery. Keep this file byte-identical.
-export const FAMILY_VERSION = "2.0.2";
+export const FAMILY_VERSION = "2.0.3";
 export const STORES = Object.freeze({
     rustore: "https://basil-as.github.io/rustore-downloader/",
     googlePlay: "https://basil-as.github.io/google-play-downloader/",

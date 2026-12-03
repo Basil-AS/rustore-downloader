@@ -196,16 +196,16 @@ The three repositories share `js/family.js`, `tests/family.test.mjs` and `script
 Требуется только Node.js 22+ (Windows, macOS, Linux). `zip`, `unzip`, Git Bash, WSL и npm-пакеты не нужны. APK проверяются потоково (ZIP/ZIP64, CRC32 и AndroidManifest.xml); APKS собирается средствами Node.js без изменения APK. Файл Google Play включает собственный проверенный браузерный протокол проекта, а не обращается к произвольному стороннему прокси.
 
 ```bash
-node download.mjs com.vkontakte.android --output ./apk
-node download.mjs --file packages.txt --output ./apk
-node download.mjs --failed --output ./apk
+node download.mjs com.vkontakte.android
+node download.mjs --file packages.txt
+node download.mjs --failed
 node download.mjs search "example"
 node download.mjs details com.vkontakte.android
 node download.mjs resolve com.vkontakte.android
 node download.mjs --help
 ```
 
-Список: по одному package name на строку или через пробел, запятую, точку с запятой; комментарии начинаются с `#`. CLI сохраняет APK в `apk/<package>/<version>[-code]/`, поддерживает повторные попытки, подтверждённое возобновление, контроль размера и ZIP, SHA-256 результата, а для split-доставки — APKS с оригинальными файлами. `failed.txt` позволяет продолжить после ошибки или прерывания. `delivery.json` не содержит временных URL, cookies или токенов. Проверка целостности ZIP/хеша не заменяет сверку сертификата издателя. Команда `resolve` явно возвращает временные ссылки: не публикуйте их.
+Список: по одному package name на строку или через пробел, запятую, точку с запятой; комментарии начинаются с `#`. По умолчанию готовые файлы сохраняются в текущий рабочий каталог: `<package>-<version>-<versionCode>-<store>[-profile].apk` или `.apks`. `--output DIR` меняет каталог. Split APK упаковываются в один APKS без изменения исходных байтов; отдельные части и служебные файлы после успеха удаляются. Обязательные OBB сохраняются отдельно. `--keep-files` оставляет отдельные APK и `delivery.json` в каталоге `.parts` для анализа. `failed-<store>.txt` остаётся только при ошибках или прерывании. При наличии подтверждённых upstream-хешей готовый файл можно переиспользовать; иначе он скачивается заново. Старые каталоги не удаляются автоматически. Команда `resolve` возвращает временные ссылки: не публикуйте их.
 
 
 Сборка standalone CLI: `node scripts/build-cli.mjs`, контроль актуальности: `node scripts/build-cli.mjs --check`. Общая оболочка и ядро CLI синхронизируются побайтово через `npm run check:family -- --remote`. Browser and CLI regression проверяет desktop/mobile, UI, скачивание скрипта, реальный API и APK. Полную загрузку можно запустить вручную с параметром full.

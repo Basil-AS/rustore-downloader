@@ -48,6 +48,7 @@ async function mock(route){
       if(path.endsWith("/search"))return json({ok:true,apps:[app],complete:true,...regional});
       if(path.endsWith("/details"))return json({ok:true,app,...regional,downloadAvailable:true});
       if(path.endsWith("/resolve"))return json({ok:true,app,...regional,delivery:{format:"apk",files:[{kind:"base",name:pkg+".apk",url:"https://appdl.dbankcdn.com/fixture.apk",size:apk.length}]}});
+      if(path.endsWith("/download"))return route.fulfill({status:200,headers:{...headers,"content-disposition":`attachment; filename="${pkg}-${versionName}-${versionCode}.apk"`},contentType:"application/vnd.android.package-archive",body:apk});
     }
     if(store==="google-play"){
       if(path==="/api/health")return json({ok:true,authMode:"direct-google"});
@@ -58,7 +59,7 @@ async function mock(route){
       if(path==="/api/download")return route.fulfill({status:200,headers,contentType:"application/vnd.android.package-archive",body:apk});
     }
   }
-  if(["cdn.rustore.ru","appdl.dbankcdn.com"].includes(u.hostname))return route.fulfill({status:200,headers,body:apk,contentType:"application/vnd.android.package-archive"});
+  if(["cdn.rustore.ru","appdl.dbankcdn.com"].includes(u.hostname))return route.fulfill({status:200,headers:{...headers,"content-disposition":'attachment; filename="fixture.apk"'},body:apk,contentType:"application/vnd.android.package-archive"});
   return route.abort()
 }
 async function checkGeometry(page, label) {
@@ -126,15 +127,19 @@ try{
   if(store==="rustore"){
     await page.locator(".app-card [data-action=download]").first().click();await page.locator("#downloadModal.show .download-list a").waitFor({timeout:15000});
     assert.match(await page.locator("#downloadModal .download-list a").first().getAttribute("href"),/^https:\/\/cdn\.rustore\.ru/);
+    const pending=page.waitForEvent("download");await page.locator("#downloadModal .download-list a").first().click();const dl=await pending;assert.match(dl.suggestedFilename(),/\.apk$/);assert.deepEqual(await readFile(await dl.path()),apk);
     await page.keyboard.press("Escape");
   }else if(store==="appgallery"){
     const selector=page.locator("#appgalleryRegion");
-    if(await selector.count()){
-      await selector.selectOption("cn");
-      await page.locator("#appgalleryRegionInfo").filter({hasText:"Страна каталога: CN"}).waitFor();
-      await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).waitFor();
+    for(const region of ["ru","cn","asia","eu","auto"]){
+      await selector.selectOption(region);
+      await page.locator("#appgalleryRegionInfo").filter({hasText:"Страна каталога: "+(region==="cn"?"CN":"US")}).waitFor();
+      await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).click();
+      const btn=page.locator("#delivery").getByRole("link",{name:"Скачать APK"});await btn.waitFor({timeout:15000});
+      const href=new URL(await btn.getAttribute("href"));assert.equal(href.origin,worker);assert.equal(href.pathname,"/api/v1/download");assert.equal(href.searchParams.get("region"),region);assert.equal(href.searchParams.get("package"),pkg);
+      const pending=page.waitForEvent("download");await btn.click();const dl=await pending;
+      assert.match(dl.suggestedFilename(),/\.apk$/);assert.deepEqual(await readFile(await dl.path()),apk);
     }
-    await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).click();await page.locator("#delivery").getByRole("link",{name:"Скачать APK"}).waitFor({timeout:15000});assert.match(await page.locator("#delivery a").getAttribute("href"),/^https:\/\/appdl\.dbankcdn\.com/);if(await selector.count())assert.match(await page.locator("#appgalleryRegionInfo").innerText(),/Страна каталога: CN/);
   }else{
     await page.locator("#resolveButton").waitFor({state:"visible",timeout:15000});await page.locator("#resolveButton").click();const btn=page.locator("#variants [data-action=apks]").first();await btn.waitFor({timeout:15000});
     const pending=page.waitForEvent("download");await btn.click();const dl=await pending;assert.match(dl.suggestedFilename(),/\.apks$/);const p=await dl.path();const bundle=await JSZip.loadAsync(await readFile(p));assert.ok(bundle.file("meta.sai_v1.json"));const files=Object.keys(bundle.files).filter(n=>n.endsWith(".apk"));assert.equal(files.length,2);for(const n of files)assert.deepEqual(await bundle.file(n).async("nodebuffer"),apk);

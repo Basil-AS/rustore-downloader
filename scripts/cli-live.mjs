@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import { readFile,writeFile,mkdtemp,readdir,rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { verifyZip } from "./batch-core.mjs";
+const script=fileURLToPath(new URL("../download.mjs",import.meta.url));
 const store=(await readFile(new URL("../index.html",import.meta.url),"utf8")).match(/data-store="([^"]+)"/)?.[1];
 const sample={rustore:"com.vkontakte.android","google-play":"org.mozilla.firefox",appgallery:"com.huawei.smarthome"}[store];
 const profiles=store==="google-play"?[{pkg:sample,args:["--country","US","--locale","en-US"]},{pkg:"org.videolan.vlc",args:["--country","DE","--locale","en-US"]}]:[{pkg:sample,args:[]}];
@@ -24,12 +27,23 @@ for(const {pkg,args}of profiles){
    console.log(JSON.stringify({ok:true,store,packageName:pkg,version:result.app.versionName,versionCode:result.app.versionCode,format:result.format,files:result.files.length,zipPrefixVerified:true,storefront:result.storefront}));if(process.env.FULL_CLI_SMOKE==="1"){
      const temp=await mkdtemp(join(tmpdir(),"downloader-family-"));
      try{
-       const list=join(temp,"packages.txt"),outDir=join(temp,"apk");await writeFile(list,pkg+"\n");
-       execFileSync(process.execPath,["download.mjs","--file",list,"--output",outDir,...args],{stdio:["ignore","inherit","inherit"],timeout:420000});
-       assert.equal((await readFile(join(outDir,"failed.txt"),"utf8")).trim(),"");
-       async function walk(dir){const entries=await readdir(dir,{withFileTypes:true});const paths=await Promise.all(entries.map(e=>e.isDirectory()?walk(join(dir,e.name)):[join(dir,e.name)]));return paths.flat()}
-       const all=await walk(join(outDir,pkg)),manifest=all.find(p=>p.endsWith("/delivery.json"));assert.ok(manifest);const record=JSON.parse(await readFile(manifest,"utf8"));assert.equal(record.app.packageName,pkg);assert.equal(record.zipIntegrity,true);
-       const apks=all.filter(p=>p.endsWith(".apk")),archives=all.filter(p=>p.endsWith(".apks"));assert.ok(apks.length);if(record.format==="apks")assert.equal(archives.length,1);
+       const list=join(temp,"packages.txt"),outDir=join(temp,"out");
+       const {mkdir}=await import("node:fs/promises");await mkdir(outDir);
+       await writeFile(list,pkg+"\n");
+       execFileSync(process.execPath,[script,"--file",list,...args],{cwd:outDir,stdio:["ignore","inherit","inherit"],timeout:420000});
+       const names=await readdir(outDir),finals=names.filter(p=>/\.(apk|apks)$/.test(p));
+       assert.equal(finals.length,1,"Expected one final package file");assert.ok(names.every(n=>/\.(apk|apks|obb)$/.test(n)),"Unexpected work files after successful download");
+       const final=join(outDir,finals[0]);assert.ok(finals[0].startsWith(pkg+"-"));assert.ok(finals[0].includes("-"+store));
+       const isBundle=final.endsWith(".apks"),archives=isBundle?[final]:[],record=result;
+       const entries=await verifyZip(final,{requireManifest:!isBundle});
+       let apks=[final];
+       if(isBundle){
+         const extracted=join(temp,"verify");await mkdir(extracted);
+         assert.ok(entries.some(e=>e.name==="meta.sai_v1.json"));assert.ok(entries.filter(e=>e.name.endsWith(".apk")).length>=2);
+         // Independent CI-only extraction for Android manifest verification.
+         execFileSync("unzip",["-q",final,"-d",extracted],{stdio:"pipe",timeout:120000});
+         apks=(await readdir(extracted)).filter(n=>n.endsWith(".apk")).map(n=>join(extracted,n));
+       }
        const sdk=process.env.ANDROID_HOME||process.env.ANDROID_SDK_ROOT;let manifestChecks=0,baseCount=0;
        if(sdk){
          const dirs=(await readdir(join(sdk,"build-tools"))).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
@@ -38,7 +52,7 @@ for(const {pkg,args}of profiles){
            const text=execFileSync(aapt,["dump","badging",path],{encoding:"utf8",stdio:["ignore","pipe","pipe"],timeout:60000,maxBuffer:4*1024*1024});
            const line=text.split("\n").find(x=>x.startsWith("package: "))||"";assert.equal(line.match(/\bname='([^']+)'/)?.[1],pkg,"APK manifest package mismatch");if(record.app.versionCode)assert.equal(line.match(/\bversionCode='([^']+)'/)?.[1],String(record.app.versionCode),"APK manifest versionCode mismatch");if(!/\bsplit='[^']+'/.test(line))baseCount++;manifestChecks++;
          }
-         if(record.format==="apks")assert.equal(baseCount,1,"APKS must contain one base APK");
+         if(isBundle)assert.equal(baseCount,1,"APKS must contain one base APK");
        }
        console.log(JSON.stringify({ok:true,store,fullBatch:true,packageName:pkg,apkFiles:apks.length,archives:archives.length,manifestChecks,baseCount}));
      }finally{await rm(temp,{recursive:true,force:true})}
