@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp,readFile,writeFile,rm,readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join,basename } from "node:path";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
-import { verifyZip,writeStoredZip,zipCrc32,download } from "../scripts/batch-core.mjs";
+import { verifyZip,writeStoredZip,zipCrc32,download,outputPaths,outputStem,run,parseCli } from "../scripts/batch-core.mjs";
 const manifest=Buffer.from("fixture Android manifest");
 const pkg="com.example.portable";
 async function fixture(t){const d=await mkdtemp(join(tmpdir(),"APK test Unicode \u0410\u041f\u041a "));t.after(()=>rm(d,{recursive:true,force:true}));return d}
@@ -39,27 +40,60 @@ test("ZIP64 end records and central extra fields are understood",async t=>{
   loc.writeUInt32LE(0x07064b50);loc.writeBigUInt64LE(BigInt(off+length),8);loc.writeUInt32LE(1,16);end.writeUInt16LE(0xffff,8);end.writeUInt16LE(0xffff,10);end.writeUInt32LE(0xffffffff,12);end.writeUInt32LE(0xffffffff,16);
   await writeFile(p,Buffer.concat([normal.subarray(0,off),central,name,extra,z,loc,end]));assert.equal((await verifyZip(p,{requireManifest:true}))[0].size,manifest.length);
 });
-test("download, resume and APKS packaging without PATH tools, Unicode output and repeated execution",async t=>{
+test("flat output, resumable transfer, no duplicate APKs, no PATH tools, Unicode paths",async t=>{
   const dir=await fixture(t),apk=deflatedFixture(manifest),out=join(dir,"apk"),url="https://cdn.rustore.ru/base.apk";
   const prevFetch=globalThis.fetch,prevPath=process.env.PATH;process.env.PATH="";
   t.after(()=>{globalThis.fetch=prevFetch;if(prevPath===undefined)delete process.env.PATH;else process.env.PATH=prevPath});
   const app={packageName:pkg,name:"Portable fixture",versionName:"1.2",versionCode:12};
   let requests=0;
   globalThis.fetch=async (u,opts)=>{requests++;const m=String(opts.headers?.Range||"").match(/^bytes=(\d+)-$/);if(m){const offset=Number(m[1]);return new Response(apk.subarray(offset),{status:206,headers:{"Content-Range":"bytes "+offset+"-"+(apk.length-1)+"/"+apk.length}})}return new Response(apk)};
+  const digest={algorithm:"sha256",hex:createHash("sha256").update(apk).digest("hex")};
   for(const store of ["rustore","google-play","appgallery"]){
     const base=store==="google-play"?"https://google-play-downloader.basil-as.workers.dev/api/download":store==="appgallery"?"https://appdl.dbankcdn.com/base.apk":url;
-    const files=[{name:"base.apk",url:base,size:apk.length,digest:null,kind:"apk"},{name:"config.arm64.apk",url:base+"?split=1",size:apk.length,digest:null,kind:"apk"}];
+    const files=[{name:"base.apk",url:base,size:apk.length,digest,kind:"apk"},{name:"config.arm64.apk",url:base+"?split=1",size:apk.length,digest,kind:"apk"}];
     const result={store,app,files,format:"apks",arch:store==="google-play"?"arm64-v8a":null,requestedRegion:"auto"};
-    const root=join(out,store),folder=join(root,pkg,"1.2-12",...(result.arch?[result.arch]:[]));
+    const root=join(out,store),{folder,final}=outputPaths(result,root);
     const {mkdir}=await import("node:fs/promises"),{fileIdentity}=await import("../scripts/batch-core.mjs");await mkdir(folder,{recursive:true});
+    await writeFile(join(root,"unrelated.txt"),"keep");
     await writeFile(join(folder,"base.apk.part"),apk.subarray(0,13));await writeFile(join(folder,"base.apk.part.json"),fileIdentity(store,app,files[0]));
-    await download({resolve:async()=>result},pkg,root,store);
-    assert.deepEqual(await readFile(join(folder,"base.apk")),apk);assert.deepEqual(await readFile(join(folder,"config.arm64.apk")),apk);
-    const entries=await verifyZip(join(folder,pkg+"-12.apks"));assert.deepEqual(entries.map(e=>e.name),["base.apk","config.arm64.apk","meta.sai_v1.json"]);
-    assert.equal(entries[0].crc,zipCrc32(apk));assert.equal(entries[1].crc,zipCrc32(apk));
+    assert.equal(await download({resolve:async()=>result},pkg,root,store),final);
+    assert.deepEqual((await readdir(root)).sort(),[basename(final),"unrelated.txt"].sort());
+    assert.match(basename(final),/com\.example\.portable-1\.2-12-/);
+    const entries=await verifyZip(final,{hashEntries:true});assert.deepEqual(entries.map(e=>e.name),["base.apk","config.arm64.apk","meta.sai_v1.json"]);
+    assert.equal(entries[0].sha256,digest.hex);assert.equal(entries[1].sha256,digest.hex);
     const count=requests;await download({resolve:async()=>result},pkg,root,store);assert.equal(requests,count);
-    assert.ok(!(await readdir(folder)).some(n=>n.endsWith(".part")||n.endsWith(".tmp")));
   }
   assert.equal(requests,6);
-  const help=execFileSync(process.execPath,["download.mjs","--help"],{encoding:"utf8",env:{...process.env,PATH:""}});assert.match(help,/Windows, macOS, Linux/);
+  const help=execFileSync(process.execPath,["download.mjs","--help"],{encoding:"utf8",env:{...process.env,PATH:""}});assert.match(help,/current working directory/);
+});
+test("default CWD, single APK, clean failure report and opt-in separate files",async t=>{
+  const dir=await fixture(t),apk=deflatedFixture(manifest),cwd=process.cwd(),prevFetch=globalThis.fetch,prevExit=process.exitCode;
+  t.after(()=>{process.chdir(cwd);globalThis.fetch=prevFetch;process.exitCode=prevExit});
+  process.chdir(dir);assert.equal(parseCli([pkg]).values.output,".");
+  const app={packageName:pkg,name:"Portable fixture",versionName:"1.2",versionCode:12};
+  const f={name:pkg+".apk",url:"https://cdn.rustore.ru/base.apk",size:apk.length,digest:null,kind:"apk"};
+  const result={store:"rustore",app,files:[f],format:"apk"};
+  globalThis.fetch=async()=>new Response(apk);
+  const adapter={resolve:async()=>result};
+  await run("rustore",[],[pkg],adapter);
+  const name=outputStem(result)+".apk";
+  assert.deepEqual(await readdir(dir),[name]);assert.deepEqual(await readFile(join(dir,name)),apk);
+  await run("rustore",[],["--failed"],adapter);assert.deepEqual(await readdir(dir),[name]);
+  const keep=await download(adapter,pkg,dir,"rustore",{"keep-files":true});
+  assert.deepEqual(await readFile(keep),apk);
+  assert.ok((await readdir(join(dir,outputStem(result)+".parts"))).includes("delivery.json"));
+  const old=join(dir,"legacy");await (await import("node:fs/promises")).mkdir(old);await writeFile(join(old,"old.apk"),apk);
+  await run("rustore",[],[pkg],adapter);assert.deepEqual(await readFile(join(old,"old.apk")),apk);
+  const bad={resolve:async()=>{const e=new Error("not found");e.status=404;throw e}};
+  await run("rustore",[],[pkg],bad);assert.equal((await readFile(join(dir,"failed-rustore.txt"),"utf8")).trim(),pkg);
+  process.exitCode=prevExit;await run("rustore",[],["--failed"],adapter);assert.ok(!(await readdir(dir)).includes("failed-rustore.txt"));
+  process.chdir(cwd);
+});
+test("profile and version names do not collide",()=>{
+  const r={store:"google-play",app:{packageName:pkg,versionName:"1.2",versionCode:12},arch:"arm64-v8a",format:"apks"};
+  assert.notEqual(outputStem(r,{country:"US"}),outputStem(r,{country:"DE"}));
+  assert.notEqual(outputStem(r),outputStem({...r,arch:"x86"}));
+  assert.notEqual(outputStem(r),outputStem({...r,app:{...r.app,versionCode:13}}));
+  assert.notEqual(outputStem(r),outputStem({...r,store:"rustore"}));
+  assert.match(outputStem({...r,app:{...r.app,versionName:"1/2"}}),/^[\w.-]+$/);
 });

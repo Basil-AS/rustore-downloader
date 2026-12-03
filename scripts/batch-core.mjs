@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Downloader family: standalone batch client. Generated entry point; shared core is scripts/batch-core.mjs.
 import { parseArgs } from "node:util";
-import { readFile,writeFile,mkdir,rename,rm,stat,open } from "node:fs/promises";
+import { readFile,writeFile,mkdir,rename,rm,rmdir,stat,lstat,open } from "node:fs/promises";
 import { createReadStream,createWriteStream } from "node:fs";
 import { createHash,webcrypto } from "node:crypto";
 import { resolve,join,basename } from "node:path";
@@ -143,7 +143,7 @@ function zipExtra64(extra,fields){
   for(let i=0;i+4<=extra.length;){const id=extra.readUInt16LE(i),size=extra.readUInt16LE(i+2);i+=4;zipCheck(i+size<=extra.length,"truncated extra field");if(id===1){const x=extra.subarray(i,i+size);let p=0;return fields.map(needed=>{if(!needed)return null;const n=zip64Number(x,p);p+=8;return n})}i+=size}
   throw new Error("Invalid ZIP: missing ZIP64 extra field");
 }
-async function scanZip(path,requireManifest){
+async function scanZip(path,requireManifest,hashEntries){
   const fd=await open(path,"r");
   try{
     const {size}=await fd.stat();zipCheck(size>=22&&size<=ZIP_LIMIT,"unsupported file size");
@@ -194,17 +194,18 @@ async function scanZip(path,requireManifest){
     for(let i=1;i<entries.length;i++)zipCheck(entries[i-1].end<=entries[i].local,"overlapping entries");
     if(requireManifest)zipCheck(manifest,"AndroidManifest.xml missing or empty");
     for(const entry of entries){
-      let bytes=0,crc=0;
-      const sink=new Writable({write(chunk,enc,done){bytes+=chunk.length;if(bytes>entry.plain)return done(new Error("Invalid ZIP: uncompressed size exceeded"));crc=zipCrc32(chunk,crc);done()}});
+      let bytes=0,crc=0;const hashes=hashEntries?{sha1:createHash("sha1"),sha256:createHash("sha256")}:null;
+      const sink=new Writable({write(chunk,enc,done){bytes+=chunk.length;if(bytes>entry.plain)return done(new Error("Invalid ZIP: uncompressed size exceeded"));crc=zipCrc32(chunk,crc);if(hashes)for(const h of Object.values(hashes))h.update(chunk);done()}});
       const source=entry.compressed?createReadStream(path,{start:entry.start,end:entry.end-1}):Readable.from([]);
       if(entry.method===8){const inflate=zlib.createInflateRaw();await pipeline(source,inflate,sink);zipCheck(inflate.bytesWritten===entry.compressed,"compressed size mismatch")}
       else await pipeline(source,sink);
       zipCheck(bytes===entry.plain&&crc===entry.crc,"CRC32 or uncompressed size mismatch");
+      if(hashes)for(const [algorithm,h] of Object.entries(hashes))entry[algorithm]=h.digest("hex");
     }
-    return entries.map(({name,plain,crc})=>({name,size:plain,crc}));
+    return entries.map(({name,plain,crc,sha1,sha256})=>({name,size:plain,crc,...(hashEntries?{sha1,sha256}:{})}));
   }finally{await fd.close()}
 }
-export async function verifyZip(path,{requireManifest=false}={}){return scanZip(path,requireManifest)}
+export async function verifyZip(path,{requireManifest=false,hashEntries=false}={}){return scanZip(path,requireManifest,hashEntries)}
 function put64(b,p,n){b.writeBigUInt64LE(BigInt(n),p)}
 function extra64(values){if(!values.length)return Buffer.alloc(0);const b=Buffer.alloc(4+8*values.length);b.writeUInt16LE(1);b.writeUInt16LE(8*values.length,2);values.forEach((v,i)=>put64(b,4+8*i,v));return b}
 export async function writeStoredZip(path,files){
@@ -238,7 +239,7 @@ async function valid(p,f){
     return true
   }catch{return false}
 }
-async function atomic(p,value){const temp=p+".tmp";await writeFile(temp,value,{mode:0o600});await rename(temp,p)}
+async function atomic(p,value){const temp=p+"."+webcrypto.randomUUID()+".tmp";try{await writeFile(temp,value,{mode:0o600,flag:"wx"});await rename(temp,p)}finally{await rm(temp,{force:true})}}
 export function validRange(value,offset){const m=String(value||"").match(/^bytes (\d+)-(\d+)\/(\d+|\*)$/);return Boolean(m&&Number(m[1])===offset&&Number(m[2])>=offset)}
 async function openTransfer(store,url,offset){
   for(let i=0;i<6;i++){
@@ -265,39 +266,96 @@ async function transfer(result,file,folder){
   if(!(await valid(part,file))){await rm(part,{force:true});throw new TransferError("APK/file integrity or size mismatch")}
   await rename(part,p);await atomic(verified,key);await rm(identity,{force:true});return p
 }
+function bundleMetadata(result){
+  return Buffer.from(JSON.stringify({label:result.app.name,version_name:result.app.versionName||"",version_code:result.app.versionCode||0},null,2));
+}
 async function archive(result,folder,paths){
-  if(result.format!=="apks")return;
-  const apk=paths.filter(p=>p.endsWith(".apk")),name=result.app.packageName+"-"+(result.app.versionCode||partName(result.app.versionName))+".apks",out=join(folder,name),temp=join(folder,"."+name+"."+webcrypto.randomUUID()+".tmp");
-  const meta=Buffer.from(JSON.stringify({label:result.app.name,version_name:result.app.versionName||"",version_code:result.app.versionCode||0},null,2));
+  if(result.format!=="apks")return null;
+  const apk=paths.filter((p,i)=>result.files[i].kind==="apk"),out=join(folder,"bundle.apks"),temp=join(folder,"bundle."+webcrypto.randomUUID()+".tmp");
   try{
-    await writeStoredZip(temp,[...apk.map(path=>({name:basename(path),path})),{name:"meta.sai_v1.json",data:meta}]);
-    await verifyZip(temp);await rename(temp,out);console.log("  APKS",name);
+    await writeStoredZip(temp,[...apk.map(path=>({name:basename(path),path})),{name:"meta.sai_v1.json",data:bundleMetadata(result)}]);
+    const entries=await verifyZip(temp);
+    if(entries.length!==apk.length+1||!entries.some(e=>e.name==="meta.sai_v1.json"))throw new Error("Incomplete APKS");
+    await rename(temp,out);return out;
   }finally{await rm(temp,{force:true})}
 }
-export async function download(adapter,pkg,root,store){
+export function outputStem(result,opts={}){
+  const app=result.app,version=(app.versionName||"version")+(app.versionCode?"-"+app.versionCode:"");
+  const profile=result.store==="google-play"?[result.arch||"arm64-v8a",opts.country||result.storefront||"auto",opts.locale||"ru-RU",opts.density||"default"]:
+    result.store==="appgallery"?[result.requestedRegion||"auto",result.storefront||"unknown"]:[];
+  const raw=[app.packageName,version,result.store,...profile].join("-");
+  const clean=raw.replace(/[^A-Za-z0-9._-]/g,"_").replace(/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=\.)/i,"_$1");
+  return clean===raw&&clean.length<=180?clean:clean.slice(0,160)+"-"+sha(raw).slice(0,16);
+}
+export function outputPaths(result,root,opts={}){
+  const stem=outputStem(result,opts),workRoot=join(root,".apk-downloader-work");
+  return {stem,workRoot,folder:opts["keep-files"]?join(root,stem+".parts"):join(workRoot,sha(stem)),final:join(root,stem+"."+result.format)};
+}
+async function checkedDirectory(path){
+  await mkdir(path,{recursive:true});
+  if(!(await lstat(path)).isDirectory())throw new TransferError("Work directory must not be a symbolic link",400);
+}
+async function removeEmpty(path){try{await rmdir(path)}catch(e){if(!["ENOENT","ENOTEMPTY","EEXIST"].includes(e.code))throw e}}
+async function existingOutputMatches(path,result){
+  // Without an upstream content hash, filename/version and CRC alone cannot establish identity.
+  try{
+    if(!await exists(path))return false;
+    const files=result.files.filter(f=>f.kind==="apk");
+    if(!files.every(f=>f.digest))return false;
+    if(result.format==="apk")return valid(path,files[0]);
+    const entries=await verifyZip(path,{hashEntries:true});
+    if(entries.length!==files.length+1)return false;
+    const meta=entries.find(e=>e.name==="meta.sai_v1.json");
+    if(!meta||meta.sha256!==sha(bundleMetadata(result)))return false;
+    return files.every(f=>{const entry=entries.find(e=>e.name===f.name);return entry&&(!f.size||entry.size===f.size)&&entry[f.digest.algorithm]===f.digest.hex});
+  }catch{return false}
+}
+export async function download(adapter,pkg,root,store,opts={}){
   for(let attempt=0;attempt<4;attempt++){
     try{
-      const r=await adapter.resolve(pkg),version=partName(`${r.app.versionName||"version"}${r.app.versionCode?"-"+r.app.versionCode:""}`);
-      const folder=join(root,pkg,version,...(r.arch?[r.arch]:[]),...(store==="appgallery"&&r.requestedRegion!=="auto"?[partName(r.requestedRegion)]:[]));await mkdir(folder,{recursive:true});
-      const paths=[];for(const f of r.files)paths.push(await transfer(r,f,folder));await archive(r,folder,paths);
-      const manifest={...r,files:await Promise.all(r.files.map(async(f,i)=>({name:f.name,size:(await stat(paths[i])).size,sha256:await fileHash(paths[i],"sha256"),kind:f.kind}))),zipIntegrity:true,publisherSignatureVerified:false};
-      await atomic(join(folder,"delivery.json"),JSON.stringify(manifest,null,2)+"\n");return
-    }catch(e){if(attempt===3||[400,401,404,409,422].includes(e.status))throw e;const delay=Math.max(e.retryAfter||0,Math.min(30,(e.status===429?10:2)*2**attempt));console.warn("  RETRY",cleanError(e),`in ${delay}s`);await sleep(delay*1000)}
+      const r=await adapter.resolve(pkg);confirmApp(r.app,pkg);
+      const {stem,workRoot,folder,final}=outputPaths(r,root,opts),extra=r.files.filter(f=>f.kind!=="apk");
+      if(!opts["keep-files"]&&extra.length===0&&await existingOutputMatches(final,r)){
+        console.log("  SKIP",basename(final));return final;
+      }
+      if(!opts["keep-files"])await checkedDirectory(workRoot);
+      await checkedDirectory(folder);
+      const paths=[];for(const f of r.files)paths.push(await transfer(r,f,folder));
+      const bundle=await archive(r,folder,paths),primary=bundle||paths[r.files.findIndex(f=>f.kind==="apk")];
+      if(!primary)throw new Error("No final APK/APKS");
+      if(opts["keep-files"]){
+        const kept=bundle?join(folder,stem+".apks"):primary;
+        if(bundle)await rename(bundle,kept);
+        const manifest={...r,files:await Promise.all(r.files.map(async(f,i)=>({name:f.name,size:(await stat(paths[i])).size,sha256:await fileHash(paths[i],"sha256"),kind:f.kind}))),zipIntegrity:true,publisherSignatureVerified:false};
+        await atomic(join(folder,"delivery.json"),JSON.stringify(manifest,null,2)+"\n");
+        console.log("  SAVED",kept);return kept;
+      }
+      // Required non-APK assets must not be discarded. Keep them separately with the same profile.
+      for(const f of extra){
+        const i=r.files.indexOf(f),source=paths[i],target=join(root,stem+"-"+f.name),tmp=join(folder,"asset-"+webcrypto.randomUUID()+".tmp");
+        try{await pipeline(createReadStream(source),createWriteStream(tmp,{flags:"wx"}));await rename(tmp,target)}finally{await rm(tmp,{force:true})}
+      }
+      // Publish only verified artifacts. Failed/interrupted transfers remain resumable.
+      await rename(primary,final);
+      await rm(folder,{recursive:true,force:true});await removeEmpty(workRoot);
+      console.log("  SAVED",basename(final));return final;
+    }catch(e){if(attempt===3||[400,401,404,409,422].includes(e.status))throw e;const delay=Math.max(e.retryAfter||0,Math.min(30,(e.status===429?10:2)*2**attempt));console.warn("  RETRY",cleanError(e),"in "+delay+"s");await sleep(delay*1000)}
   }
 }
 function help(store){return `APK Downloader / ${store}
 Node.js 22+ only. Windows, macOS, Linux; no external ZIP tools or npm packages.
 
   node download.mjs [download] PACKAGE [PACKAGE ...] [--output DIR]
-  node download.mjs --file packages.txt --output ./apk
-  node download.mjs --failed --output ./apk
+  node download.mjs --file packages.txt
+  node download.mjs --failed
   node download.mjs search "app name"
   node download.mjs details PACKAGE
   node download.mjs resolve PACKAGE
 
 --file, -f FILE    Read packages (repeatable); # comments, whitespace/comma/semicolon
---output, -o DIR   Output directory (default ./apk)
---failed          Retry packages from output/failed.txt
+--output, -o DIR   Output directory (default: current working directory)
+--failed          Retry packages from failed-<store>.txt (only present for pending/failed work)
+--keep-files      Keep individual APKs and metadata in a .parts folder (opt-in)
 --arch PROFILE    Google Play: arm64 (default), armv7, x86_64, x86, tv
 --country CC      Google Play: RU, DE, US, GB, IN (default automatic)
 --region SERVER   AppGallery: auto, eu, ru, cn, asia (server, not account country)
@@ -305,38 +363,43 @@ Node.js 22+ only. Windows, macOS, Linux; no external ZIP tools or npm packages.
 --density DPI     Google Play: optional screen density
 --help, -h       Show help
 
+Default: one final APK or APKS per package/version/store/profile directly in the current directory. Required OBB assets remain separate. Completed work files are removed; existing legacy directories are not modified.
 Without packages, read a list from stdin (pipe or paste and EOF).
 resolve returns JSON with temporary delivery URLs; do not share or persist them.
 APK ZIP/size/hash verification is not independent publisher signature verification.`}
 export function parseCli(argv){
-  const {values,positionals}=parseArgs({args:argv,allowPositionals:true,options:{help:{type:"boolean",short:"h"},file:{type:"string",short:"f",multiple:true},output:{type:"string",short:"o",default:"apk"},failed:{type:"boolean"},arch:{type:"string",default:"arm64"},country:{type:"string",default:""},region:{type:"string",default:"auto"},locale:{type:"string",default:"ru-RU"},density:{type:"string",default:""}}});
+  const {values,positionals}=parseArgs({args:argv,allowPositionals:true,options:{help:{type:"boolean",short:"h"},file:{type:"string",short:"f",multiple:true},output:{type:"string",short:"o",default:"."},failed:{type:"boolean"},"keep-files":{type:"boolean"},arch:{type:"string",default:"arm64"},country:{type:"string",default:""},region:{type:"string",default:"auto"},locale:{type:"string",default:"ru-RU"},density:{type:"string",default:""}}});
   let command="download",args=[...positionals];if(["download","search","details","resolve"].includes(args[0]))command=args.shift();
   values.region=values.region.toLowerCase();if(!["auto","eu","ru","cn","asia"].includes(values.region))throw new Error("Invalid AppGallery regional server");
   values.country=values.country.toUpperCase();if(!ARCHES.includes(values.arch)||!["","RU","DE","US","GB","IN"].includes(values.country)||!/^[a-z]{2}(?:-[A-Z]{2})?$/.test(values.locale)||!/^$|^\d{2,4}$/.test(values.density))throw new Error("Invalid device profile");
   return{command,args,values}
 }
-export async function run(store,sources,argv=process.argv.slice(2)){
+export async function run(store,sources,argv=process.argv.slice(2),adapterOverride=null){
   try{
     const {command,args,values}=parseCli(argv);
     if(values.help){console.log(help(store));return}
     if(store!=="appgallery"&&values.region!=="auto")throw new Error("--region is specific to AppGallery; Google Play uses --country");
     if(store==="appgallery"&&values.country)throw new Error("AppGallery uses --region (server), not --country");
-    const adapter=createAdapter(store,values,sources);
+    const adapter=adapterOverride||createAdapter(store,values,sources);
     if(command==="search"){const q=args.join(" ").trim();if(!q||q.length>300)throw new Error("Specify a valid search query");console.log(JSON.stringify(await adapter.search(q),null,2));return}
     if(command==="details"||command==="resolve"){if(args.length!==1||!PACKAGE.test(args[0]))throw new Error("Specify an exact Android package name");console.log(JSON.stringify(await adapter[command](args[0]),null,2));return}
-    const root=resolve(values.output),report=join(root,"failed.txt");
+    const root=resolve(values.output),report=join(root,"failed-"+store+".txt");
     let list=args.flatMap(parsePackages);
     for(const f of values.file||[])list.push(...parsePackages(await readFile(f,"utf8")));
-    if(values.failed)list.push(...parsePackages(await readFile(report,"utf8")));
+    const previous=await readFile(report,"utf8").catch(e=>{if(e.code==="ENOENT")return "";throw e});
+    const prior=parsePackages(previous);
+    if(prior.some(p=>!PACKAGE.test(p)))throw new Error("Existing failure report is not a package list; use another --output directory");
+    if(values.failed){list.push(...prior);if(!list.length){console.log("No failed packages.");return}}
     if(!list.length&&!values.file&&!values.failed){if(process.stdin.isTTY)console.log("Paste package names, then "+(process.platform==="win32"?"Ctrl-Z, Enter":"Ctrl-D")+" (EOF):");let chunks=[];for await(const c of process.stdin)chunks.push(c);list.push(...parsePackages(Buffer.concat(chunks).toString("utf8")))}
     list=[...new Set(list)];if(!list.length)throw new Error("No package names");if(list.some(p=>!PACKAGE.test(p)))throw new Error("Invalid Android package name");
-    await mkdir(root,{recursive:true});let failed=[],success=0;
+    await mkdir(root,{recursive:true});let failed=[...new Set(prior.filter(p=>!list.includes(p)))],success=0;
+    async function savePending(pending){if(pending.length)await atomic(report,[...new Set(pending)].join("\n")+"\n");else await rm(report,{force:true})}
     for(const[i,pkg]of list.entries()){
-      await atomic(report,[...failed,...list.slice(i)].join("\n")+"\n");console.log(`\n[${i+1}/${list.length}] ${pkg}`);
-      try{await download(adapter,pkg,root,store);success++;console.log("  OK",pkg)}catch(e){failed.push(pkg);console.error("  FAILED",cleanError(e))}
-      await atomic(report,[...failed,...list.slice(i+1)].join("\n")+((failed.length||i+1<list.length)?"\n":""));
+      await savePending([...failed,...list.slice(i)]);console.log(`\n[${i+1}/${list.length}] ${pkg}`);
+      try{await download(adapter,pkg,root,store,values);success++;console.log("  OK",pkg)}catch(e){failed.push(pkg);console.error("  FAILED",cleanError(e))}
+      await savePending([...failed,...list.slice(i+1)]);
       if(i+1<list.length)await sleep(1000)
     }
-    console.log(`Success: ${success}/${list.length}; failed: ${failed.length}; output: ${root}`);if(failed.length)process.exitCode=1
+    console.log(`Success: ${success}/${list.length}; failed: ${list.length-success}; output: ${root}`);if(success!==list.length)process.exitCode=1
   }catch(e){console.error(cleanError(e));process.exitCode=1}
 }

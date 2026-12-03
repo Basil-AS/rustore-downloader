@@ -51,4 +51,4 @@ jobs:
       - name: Real store delivery through standalone CLI
         run: node scripts/cli-live.mjs
         env:
-          FULL_CLI_SMOKE: ${{ (inputs.full || (github.event_name == 'pull_request' && (github.head_ref == 'feature/family-ui-v2' || github.head_ref == 'fix/portable-cli-zip'))) && '1' || '0' }}
+          FULL_CLI_SMOKE: ${{ (inputs.full || (github.event_name == 'pull_request' && (github.head_ref == 'feature/family-ui-v2' || github.head_ref == 'fix/portable-cli-zip' || github.head_ref == 'fix/clean-download-output'))) && '1' || '0' }}
