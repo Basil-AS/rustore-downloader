@@ -7,8 +7,8 @@
     const CORSPROXY_ORIGIN = "https://corsproxy.io/";
     const FALLBACK_VERSION_CODE = "110802";
     const VERSION_CACHE_KEY = "rustore:version-code:v8";
-    const RESPONSE_CACHE_PREFIX = "rustore:response:v9:";
-    const DEFAULT_TIMEOUT_MS = 18000;
+    const RESPONSE_CACHE_PREFIX = "rustore:response:v10:";
+    const DEFAULT_TIMEOUT_MS = 20000;
     const NO_TRANSPORT_MESSAGE = "Для доступа к RuStore API нужен серверный транспорт. Используйте Cloudflare Workers/Pages, Vercel или укажите CorsProxy API key.";
 
     function readSessionCache(key) {
@@ -125,6 +125,7 @@
                 const response = await fetch(candidate.url, {
                     ...safeInit,
                     headers,
+                    cache: "no-store",
                     signal: combineSignals(safeInit.signal, timeoutController.signal),
                     referrerPolicy: "no-referrer"
                 });
@@ -169,15 +170,16 @@
                 const text = await response.text();
                 init?.signal?.throwIfAborted();
                 let data;
-                try { data = text ? JSON.parse(text) : {}; }
-                catch { throw new Error(`RuStore вернул не JSON: ${text.slice(0, 180)}`); }
+                try { data = JSON.parse(text); }
+                catch { const error=new Error(`RuStore вернул некорректный JSON (HTTP ${response.status})`);error.status=response.status===404?404:502;throw error; }
                 if (!response.ok) {
                     const error = new Error(`HTTP ${response.status}: ${data?.message || data?.error?.message || "ошибка запроса"}`);
                     error.status = response.status;
                     throw error;
                 }
-                if (data?.code && data.code !== "OK") throw new Error(data.message || `RuStore API: ${data.code}`);
-                if (cacheTtlMs > 0) writeSessionCache(cacheKey, data, cacheTtlMs);
+                if(!data || typeof data!=="object" || Array.isArray(data))throw new Error("RuStore вернул некорректную структуру ответа");
+                if (data.code && data.code !== "OK") { const error=new Error(data.message || `RuStore API: ${data.code}`);error.code=String(data.code);if(["NOT_FOUND","APP_NOT_FOUND"].includes(error.code)){error.code="NOT_FOUND";error.status=404;}throw error; }
+                if (cacheTtlMs > 0 && data.body!=null && (!Array.isArray(data.body?.content)||data.body.content.length>0)) writeSessionCache(cacheKey, data, cacheTtlMs);
                 return data;
             } catch (error) {
                 if (init?.signal?.aborted || error?.name === "AbortError") throw error;
@@ -207,10 +209,11 @@
     const api = {
         getVersionCode,
         getTransportMode,
+        async health(){try{const url=canUseSameOriginProxy()?"/api/health":CLOUDFLARE_WORKER_ORIGIN+"/api/health";const r=await fetch(url,{cache:"no-store",signal:AbortSignal.timeout(8000)});const d=await r.json();return {ok:r.ok&&d.ok===true};}catch{return {ok:false};}},
         isConfigured: () => getTransportMode() !== "unconfigured",
         search(query, pageNumber = 0, pageSize = 12, signal) {
             const params = new URLSearchParams({ pageNumber: String(pageNumber), pageSize: String(pageSize), query });
-            return request(`/applicationData/apps?${params}`, { signal }, { cacheTtlMs: 2 * 60 * 1000 });
+            return request(`/applicationData/apps?${params}`, { signal }, { cacheTtlMs: 0 });
         },
         async suggest(query, signal) {
             try { return await publicSuggest(query, signal); }
@@ -220,7 +223,7 @@
                 return request(`/search/suggest?${params}`, { signal }, { cacheTtlMs: 10 * 60 * 1000 });
             }
         },
-        info(packageName, signal) { return request(`/applicationData/overallInfo/${encodeURIComponent(packageName)}`, { signal }, { cacheTtlMs: 15 * 60 * 1000 }); },
+        info(packageName, signal) { return request(`/applicationData/overallInfo/${encodeURIComponent(packageName)}`, { signal }, { cacheTtlMs: 0 }); },
         versionHistory(appId, signal) { return request(`/applicationData/allAppVersionWhatsNew/${encodeURIComponent(appId)}`, { signal }, { cacheTtlMs: 15 * 60 * 1000 }); },
         comments(packageName, sortBy = "NEW_FIRST", pageNumber = 0, pageSize = 20, signal) {
             const params = new URLSearchParams({ packageName, sortBy, pageNumber: String(pageNumber), pageSize: String(pageSize) });

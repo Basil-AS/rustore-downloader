@@ -79,7 +79,8 @@ async function searchPackagePrefix(prefix) {
         while (page < totalPages && page < MAX_PACKAGE_PREFIX_PAGES) {
             const response = await api.search(prefix, page, PACKAGE_PREFIX_PAGE_SIZE, signal);
             if (state.query !== prefix || signal.aborted) return;
-            const content = Array.isArray(response?.body?.content) ? response.body.content : [];
+            if(!Array.isArray(response?.body?.content))throw new Error("RuStore вернул некорректную структуру результатов");
+            const content = response.body.content;
             matches.push(...content.filter(item => normalizeSearch(item?.packageName).startsWith(normalizedPrefix)));
             totalPages = Math.max(1, Number(response?.body?.totalPages || 1));
             page += 1;
@@ -97,7 +98,7 @@ async function searchPackagePrefix(prefix) {
         dom.results.insertAdjacentHTML("beforeend", apps.map(cardMarkup).join(""));
         state.page = page;
         state.totalPages = totalPages;
-        const capped = page < totalPages;
+        const capped = true; // Search candidates are not an exhaustive catalog enumeration.
         setStatus(capped ? `По префиксу: ${formatNumber(apps.length)}+` : `По префиксу: ${formatNumber(apps.length)}`, capped ? "neutral" : "ok");
     } catch (error) {
         if (!controller.signal.aborted && state.searchController === controller && error?.name !== "AbortError") {
@@ -118,11 +119,8 @@ async function searchExactPackage(packageName) {
         const response = await api.info(packageName, controller.signal);
         if (controller.signal.aborted || state.searchController !== controller) return;
         const exact = response?.body;
-        if (!exact || normalizeSearch(exact.packageName) !== normalizeSearch(packageName)) {
-            emptyState("Package не найден", `В RuStore нет точного совпадения для ${packageName}.`);
-            setStatus("Точного совпадения нет");
-            return;
-        }
+        if (!exact || typeof exact.packageName !== "string") throw new Error("RuStore вернул некорректную карточку приложения");
+        if (exact.packageName !== packageName) throw new Error("RuStore вернул другой package name");
         const app = mergeApp(exact, exact);
         detailsCache.set(app.packageName, app);
         dom.results.innerHTML = cardMarkup(app);
@@ -133,7 +131,7 @@ async function searchExactPackage(packageName) {
     } catch (error) {
         if (controller.signal.aborted || state.searchController !== controller || error?.name === "AbortError") return;
         const message = String(error?.message || error);
-        if (/HTTP 404|not found|не найден/i.test(message)) {
+        if (error?.status===404 || error?.code==="NOT_FOUND") {
             emptyState("Package не найден", `В RuStore нет точного совпадения для ${packageName}.`);
             setStatus("Точного совпадения нет");
             return;
@@ -147,7 +145,14 @@ async function searchExactPackage(packageName) {
 }
 
 export async function searchApps(query, append = false) {
-    const trimmed = query.trim();
+    let trimmed = query.trim();
+    try {
+        const url=new URL(trimmed);
+        if(url.protocol==="https:"&&["rustore.ru","www.rustore.ru"].includes(url.hostname)){
+            const pkg=url.pathname.match(/^\/catalog\/app\/([^/]+)\/?$/)?.[1];
+            if(pkg&&PACKAGE_RE.test(pkg))trimmed=pkg;
+        }
+    }catch{}
     if (!trimmed || (append && (state.loading || trimmed !== state.query || state.page >= state.totalPages))) return;
 
     if (!append) {
@@ -181,7 +186,8 @@ export async function searchApps(query, append = false) {
         const signal = controller.signal;
         const searchResponse = await api.search(trimmed, state.page, SEARCH_PAGE_SIZE, signal);
         if (signal.aborted || state.searchController !== controller || trimmed !== state.query) return;
-        const content = Array.isArray(searchResponse?.body?.content) ? searchResponse.body.content : [];
+        if(!Array.isArray(searchResponse?.body?.content))throw new Error("RuStore вернул некорректную структуру результатов");
+        const content = searchResponse.body.content;
         let apps = cleanSearchResults(content, trimmed);
 
         if (append) {
@@ -195,7 +201,7 @@ export async function searchApps(query, append = false) {
         state.page += 1;
         dom.loadMore.hidden = state.page >= state.totalPages;
         if (!apps.length && !append) {
-            emptyState("Ничего релевантного не найдено", "Попробуйте более точное название, полный package name или package prefix с точкой на конце — например com.yandex.");
+            emptyState("Нет совпадений на этой странице", "Уточните название, введите package name или откройте следующую страницу результатов.");
             setStatus("Результатов нет");
             return;
         }
@@ -213,8 +219,8 @@ export async function searchApps(query, append = false) {
     }
 }
 
-export async function getDetails(packageName) {
-    if (detailsCache.has(packageName)) return detailsCache.get(packageName);
+export async function getDetails(packageName, {fresh=false}={}) {
+    if (!fresh && detailsCache.has(packageName)) return detailsCache.get(packageName);
     const details = (await api.info(packageName)).body;
     if (!details || normalizeSearch(details.packageName) !== normalizeSearch(packageName)) throw new Error("RuStore не вернул точную карточку приложения");
     const app = mergeApp({ packageName }, details);
@@ -289,7 +295,7 @@ export async function downloadApp(packageName) {
     content.innerHTML = '<div class="modal-loading"><span class="spinner"></span> Получаем ссылки…</div>';
     showModal("downloadModal");
     try {
-        const app = await getDetails(packageName);
+        const app = await getDetails(packageName,{fresh:true});
         let entries = [];
         try { entries = downloadEntries(await api.downloadV2(app.appId)); }
         catch (error) { console.warn("RuStore v2 недоступен, используем v1", error?.message); }
