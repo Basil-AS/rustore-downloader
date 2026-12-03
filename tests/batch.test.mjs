@@ -32,3 +32,9 @@ test("AppGallery regional server must be confirmed; storefront is independent",a
  assert.equal(r.serverRegion,"ru");assert.equal(r.storefront,"US");
  await assert.rejects(createAdapter("appgallery",{region:"cn"},[],async()=>Response.json({ok:true,app,storefront:"US"})).resolve(pkg),/not confirmed/);
 });
+
+test("Huawei Russian CDN redirects remain trusted only under exact HTTPS suffix",()=>{
+  assert.equal(secureUrl("https://appdl-drcn.dbankcdn.ru/a.apk","appgallery"),"https://appdl-drcn.dbankcdn.ru/a.apk");
+  assert.throws(()=>secureUrl("https://dbankcdn.ru.evil.example/a.apk","appgallery"));
+  assert.throws(()=>secureUrl("http://appdl-drcn.dbankcdn.ru/a.apk","appgallery"));
+});

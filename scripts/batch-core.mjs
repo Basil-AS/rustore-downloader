@@ -24,7 +24,7 @@ function safeName(s,extension){const name=partName(s);if(name!==s||!name.toLower
 export function secureUrl(s,store){
   const u=new URL(s);
   if(u.protocol!=="https:"||u.username||u.password||u.port)throw new Error("Unsafe download URL");
-  if(store==="appgallery"&&!["dbankcloud.com","dbankcloud.ru","dbankcloud.cn","dbankcdn.com"].some(d=>u.hostname===d||u.hostname.endsWith("."+d)))throw new Error("Untrusted Huawei CDN");
+  if(store==="appgallery"&&!["dbankcloud.com","dbankcloud.ru","dbankcloud.cn","dbankcdn.com","dbankcdn.ru"].some(d=>u.hostname===d||u.hostname.endsWith("."+d)))throw new Error("Untrusted Huawei CDN");
   if(store==="google-play"&&u.origin!==ORIGINS["google-play"])throw new Error("Untrusted Google Play download transport");
   if(store==="rustore"&&(!u.hostname.includes(".")||/^[\d.]+$/.test(u.hostname)||u.hostname==="localhost"||/\.(local|internal|localhost)$/.test(u.hostname)))throw new Error("Invalid RuStore download host");
   return u.href

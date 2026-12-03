@@ -52,3 +52,18 @@ jobs:
         run: node scripts/cli-live.mjs
         env:
           FULL_CLI_SMOKE: ${{ (inputs.full || (github.event_name == 'pull_request' && (github.head_ref == 'feature/family-ui-v2' || github.head_ref == 'fix/portable-cli-zip' || github.head_ref == 'fix/clean-download-output'))) && '1' || '0' }}
+
+  live-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm run build
+      - run: |
+          npm install --prefix "$RUNNER_TEMP/family-ui" --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/family-ui/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Real browser download and ZIP verification
+        run: NODE_PATH="$RUNNER_TEMP/family-ui/node_modules" node scripts/ui-live.mjs

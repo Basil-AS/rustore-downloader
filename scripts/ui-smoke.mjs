@@ -59,7 +59,7 @@ async function mock(route){
       if(path==="/api/download")return route.fulfill({status:200,headers,contentType:"application/vnd.android.package-archive",body:apk});
     }
   }
-  if(["cdn.rustore.ru","appdl.dbankcdn.com"].includes(u.hostname))return route.fulfill({status:200,headers,body:apk,contentType:"application/vnd.android.package-archive"});
+  if(["cdn.rustore.ru","appdl.dbankcdn.com"].includes(u.hostname))return route.fulfill({status:200,headers:{...headers,"content-disposition":'attachment; filename="fixture.apk"'},body:apk,contentType:"application/vnd.android.package-archive"});
   return route.abort()
 }
 async function checkGeometry(page, label) {
@@ -127,6 +127,7 @@ try{
   if(store==="rustore"){
     await page.locator(".app-card [data-action=download]").first().click();await page.locator("#downloadModal.show .download-list a").waitFor({timeout:15000});
     assert.match(await page.locator("#downloadModal .download-list a").first().getAttribute("href"),/^https:\/\/cdn\.rustore\.ru/);
+    const pending=page.waitForEvent("download");await page.locator("#downloadModal .download-list a").first().click();const dl=await pending;assert.match(dl.suggestedFilename(),/\.apk$/);assert.deepEqual(await readFile(await dl.path()),apk);
     await page.keyboard.press("Escape");
   }else if(store==="appgallery"){
     const selector=page.locator("#appgalleryRegion");
