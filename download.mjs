@@ -17,6 +17,42 @@ const ARCHES=["arm64","armv7","x86_64","x86","tv"];
 const ABIS={arm64:"arm64-v8a",armv7:"armeabi-v7a",x86_64:"x86_64",x86:"x86",tv:"tv"};
 const sha=s=>createHash("sha256").update(s).digest("hex");
 export function parsePackages(s){return String(s).replace(/^\uFEFF/,"").split(/\r?\n/).flatMap(l=>l.split("#",1)[0].split(/[\s,;]+/).filter(Boolean))}
+const AG_ID=/^C\d{1,20}$/;
+function appGalleryIdentifier(input){
+  const value=String(input).trim();
+  if(PACKAGE.test(value))return {package:value};
+  if(AG_ID.test(value.toUpperCase()))return {id:value.toUpperCase()};
+  if(/^https:\/\//i.test(value)){
+    const u=new URL(value);
+    if(u.username||u.password||u.port||!["appgallery.huawei.com","appgallery.cloud.huawei.com","appgallery.huawei.ru"].includes(u.hostname))throw new Error("Untrusted AppGallery link");
+    const path=u.hash.startsWith("#/")?u.hash.slice(1).split("?")[0]:u.pathname;
+    const id=path.match(/^\/(?:app|appdl|outGoingApp|marketshare\/app)\/(C\d{1,20})\/?$/i)?.[1];
+    if(id)return {id:id.toUpperCase()};
+    const pkg=path==="/app/detail"?u.searchParams.get("id"):u.searchParams.get("pkgName");
+    if(["/appDetail","/app/detail"].includes(path)&&PACKAGE.test(pkg||""))return {package:pkg};
+  }
+  throw new Error("Specify an exact Android package, AppGallery C-ID or HTTPS link");
+}
+function confirmIdentifier(store,app,input){
+  if(store!=="appgallery")return confirmApp(app,input);
+  const q=appGalleryIdentifier(input);
+  if(!PACKAGE.test(app.packageName||"")||(q.id?app.appId!==q.id:app.packageName!==q.package))throw new TransferError("AppGallery identity mismatch",409);
+  return app;
+}
+function storeInputs(store,source){
+  if(store!=="appgallery")return parsePackages(source);
+  const out=[];
+  for(const line of String(source).replace(/^\uFEFF/,"").split(/\r?\n/)){
+    for(const token of line.split(/[\s,;]+/).filter(Boolean)){
+      if(token.startsWith("#"))break;
+      const isLink=/^https:\/\//i.test(token);
+      const value=isLink?token:token.split("#",1)[0];
+      if(value){const q=appGalleryIdentifier(value);out.push(q.id||q.package);}
+      if(!isLink&&token.includes("#"))break;
+    }
+  }
+  return out;
+}
 function nonempty(v){return typeof v==="string"&&v.trim()?v.trim():null}
 function safeInt(v){const n=Number(v);return Number.isSafeInteger(n)&&n>0?n:null}
 function partName(s){const x=String(s??"").replace(/[^A-Za-z0-9._-]/g,"_").slice(0,120);if(!x||x==="."||x==="..")throw new Error("Invalid file or version name");return x}
@@ -45,7 +81,13 @@ function cleanError(e){return String(e?.message||e).replace(/https?:\/\/[^\s"'<>
 function apiURL(store,path,params){const url=new URL(path,ORIGINS[store]);for(const[k,v]of Object.entries(params||{}))if(v!=null)url.searchParams.set(k,String(v));return url}
 async function request(store,path,params={},body,fetcher=fetch){
   const response=await fetcher(apiURL(store,path,params),{method:body===undefined?"GET":"POST",headers:{Accept:"application/json",...(body===undefined?{}:{"Content-Type":"application/json"}),...(store==="rustore"?{ruStoreVerCode:"110802"}:{})},body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(60000)});
-  if(!response.ok){await response.body?.cancel();throw new TransferError(`API HTTP ${response.status}`,response.status,retryAfter(response))}
+  if(!response.ok){
+    if(store==="appgallery"){
+      const data=await response.json().catch(()=>null);
+      throw new TransferError(`AppGallery ${data?.error?.code||"HTTP "+response.status}: ${data?.error?.message||"API request failed"}`,response.status,retryAfter(response));
+    }
+    await response.body?.cancel();throw new TransferError(`API HTTP ${response.status}`,response.status,retryAfter(response))
+  }
   const data=await response.json();
   if(store==="rustore"){if(data.code!=="OK"||data.body==null)throw new TransferError("RuStore API: "+String(data.code||"invalid_response"));return data.body}
   if(!data.ok)throw new TransferError("AppGallery API: "+String(data.error?.code||"invalid_response"));
@@ -96,9 +138,9 @@ export function createAdapter(store,opts={},sources=[],fetcher=fetch){
     }
     const meta=d=>({requestedRegion:d.requestedRegion||region,serverRegion:d.serverRegion||null,storefront:d.storefront||null});
     return {
-      async details(pkg){const d=await regional("/api/v1/details",{package:pkg});return {...confirmApp(agApp(d.app),pkg),...meta(d)}},
+      async details(pkg){const d=await regional("/api/v1/details",appGalleryIdentifier(pkg));return {...confirmIdentifier(store,agApp(d.app),pkg),...meta(d)}},
       async search(q){const d=await regional("/api/v1/search",{q});return d.apps.map(a=>({...agApp(a),...meta(d)}))},
-      async resolve(pkg){const d=await regional("/api/v1/resolve",{package:pkg}),app=confirmApp(agApp(d.app),pkg);return {...normalizedResult(store,app,d.delivery.files.map(f=>normalizedFile(store,f.name,f.url,f.size,f.sha256)),d.storefront),...meta(d)}}
+      async resolve(pkg){const d=await regional("/api/v1/resolve",appGalleryIdentifier(pkg)),app=confirmIdentifier(store,agApp(d.app),pkg);return {...normalizedResult(store,app,d.delivery.files.map(f=>normalizedFile(store,f.name,f.url,f.size,f.sha256)),d.storefront),...meta(d)}}
     };
   }
   if(store==="google-play"){
@@ -313,7 +355,7 @@ async function existingOutputMatches(path,result){
 export async function download(adapter,pkg,root,store,opts={}){
   for(let attempt=0;attempt<4;attempt++){
     try{
-      const r=await adapter.resolve(pkg);confirmApp(r.app,pkg);
+      const r=await adapter.resolve(pkg);confirmIdentifier(store,r.app,pkg);
       const {stem,workRoot,folder,final}=outputPaths(r,root,opts),extra=r.files.filter(f=>f.kind!=="apk");
       if(!opts["keep-files"]&&extra.length===0&&await existingOutputMatches(final,r)){
         console.log("  SKIP",basename(final));return final;
@@ -359,6 +401,7 @@ Node.js 22+ only. Windows, macOS, Linux; no external ZIP tools or npm packages.
 --arch PROFILE    Google Play: arm64 (default), armv7, x86_64, x86, tv
 --country CC      Google Play: RU, DE, US, GB, IN (default automatic)
 --region SERVER   AppGallery: auto, eu, ru, cn, asia (server, not account country)
+AppGallery also accepts C-IDs and official HTTPS links for details, resolve and download.
 --locale LOCALE   Google Play: default ru-RU
 --density DPI     Google Play: optional screen density
 --help, -h       Show help
@@ -382,16 +425,16 @@ export async function run(store,sources,argv=process.argv.slice(2),adapterOverri
     if(store==="appgallery"&&values.country)throw new Error("AppGallery uses --region (server), not --country");
     const adapter=adapterOverride||createAdapter(store,values,sources);
     if(command==="search"){const q=args.join(" ").trim();if(!q||q.length>300)throw new Error("Specify a valid search query");console.log(JSON.stringify(await adapter.search(q),null,2));return}
-    if(command==="details"||command==="resolve"){if(args.length!==1||!PACKAGE.test(args[0]))throw new Error("Specify an exact Android package name");console.log(JSON.stringify(await adapter[command](args[0]),null,2));return}
+    if(command==="details"||command==="resolve"){if(args.length!==1)throw new Error("Specify one exact app identifier");if(store==="appgallery")appGalleryIdentifier(args[0]);else if(!PACKAGE.test(args[0]))throw new Error("Specify an exact Android package name");console.log(JSON.stringify(await adapter[command](args[0]),null,2));return}
     const root=resolve(values.output),report=join(root,"failed-"+store+".txt");
-    let list=args.flatMap(parsePackages);
-    for(const f of values.file||[])list.push(...parsePackages(await readFile(f,"utf8")));
+    let list=args.flatMap(arg=>storeInputs(store,arg));
+    for(const f of values.file||[])list.push(...storeInputs(store,await readFile(f,"utf8")));
     const previous=await readFile(report,"utf8").catch(e=>{if(e.code==="ENOENT")return "";throw e});
-    const prior=parsePackages(previous);
-    if(prior.some(p=>!PACKAGE.test(p)))throw new Error("Existing failure report is not a package list; use another --output directory");
+    const prior=storeInputs(store,previous);
+    if(prior.some(p=>!PACKAGE.test(p)&&!(store==="appgallery"&&AG_ID.test(p))))throw new Error("Existing failure report is not a package list; use another --output directory");
     if(values.failed){list.push(...prior);if(!list.length){console.log("No failed packages.");return}}
-    if(!list.length&&!values.file&&!values.failed){if(process.stdin.isTTY)console.log("Paste package names, then "+(process.platform==="win32"?"Ctrl-Z, Enter":"Ctrl-D")+" (EOF):");let chunks=[];for await(const c of process.stdin)chunks.push(c);list.push(...parsePackages(Buffer.concat(chunks).toString("utf8")))}
-    list=[...new Set(list)];if(!list.length)throw new Error("No package names");if(list.some(p=>!PACKAGE.test(p)))throw new Error("Invalid Android package name");
+    if(!list.length&&!values.file&&!values.failed){if(process.stdin.isTTY)console.log("Paste package names, then "+(process.platform==="win32"?"Ctrl-Z, Enter":"Ctrl-D")+" (EOF):");let chunks=[];for await(const c of process.stdin)chunks.push(c);list.push(...storeInputs(store,Buffer.concat(chunks).toString("utf8")))}
+    list=[...new Set(list)];if(!list.length)throw new Error("No package names");if(list.some(p=>!PACKAGE.test(p)&&!(store==="appgallery"&&AG_ID.test(p))))throw new Error("Invalid app identifier");
     await mkdir(root,{recursive:true});let failed=[...new Set(prior.filter(p=>!list.includes(p)))],success=0;
     async function savePending(pending){if(pending.length)await atomic(report,[...new Set(pending)].join("\n")+"\n");else await rm(report,{force:true})}
     for(const[i,pkg]of list.entries()){
