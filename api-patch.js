@@ -100,8 +100,6 @@
         const target=new URL(targetUrl);
         if(target.origin!==RUSTORE_ORIGIN)throw new Error("Untrusted RuStore API origin");
         const preference=transportPreference();
-        const key=method+" "+target.pathname.replace(/\/(?:overallInfo|allAppVersionWhatsNew)\/[^/]+$/,"/    function transportCandidates(targetUrl, versionCode) {
-        const candidates = [];".replace(/^\//,""));
         // Cool down a failing endpoint family, not the entire store. The
         // exact metadata path may have different CORS behavior from search.
         const group=method+" "+target.pathname.replace(/(\/(?:overallInfo|allAppVersionWhatsNew))\/[^/]+$/,"$1/:id");
@@ -124,6 +122,7 @@
             proxy.searchParams.append("reqHeaders", "Accept:application/json");
             candidates.push({ name: "corsproxy-key", url: proxy.toString(), forwardVersionHeader: false });
         }
+        if(!candidates.length&&preference==="auto")candidates.push({name:"direct",url:target.href,forwardVersionHeader:true,group});
         return candidates;
     }
 
