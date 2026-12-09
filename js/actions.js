@@ -7,6 +7,7 @@ const SEARCH_PAGE_SIZE = 12;
 const MAX_VISIBLE_PER_PAGE = SEARCH_PAGE_SIZE;
 const PACKAGE_PREFIX_PAGE_SIZE = 50;
 const MAX_PACKAGE_PREFIX_PAGES = 12;
+const transportNote=()=>api.getLastTransport?.()==="direct"?" · напрямую":api.getLastTransport?.()?" · резервный транспорт":"";
 
 function normalizeSearch(value) {
     return String(value || "").normalize("NFKC").toLocaleLowerCase("ru-RU").trim();
@@ -127,7 +128,7 @@ async function searchExactPackage(packageName) {
         state.totalPages = 1;
         state.page = 1;
         dom.loadMore.hidden = true;
-        setStatus("Точное совпадение", "ok");
+        setStatus("Точное совпадение"+transportNote(), "ok");
     } catch (error) {
         if (controller.signal.aborted || state.searchController !== controller || error?.name === "AbortError") return;
         const message = String(error?.message || error);
@@ -207,7 +208,7 @@ export async function searchApps(query, append = false) {
         }
 
         if (apps.length) dom.results.insertAdjacentHTML("beforeend", apps.map(cardMarkup).join(""));
-        setStatus(`Показано: ${formatNumber(visibleCardCount())}`, "ok");
+        setStatus(`Показано: ${formatNumber(visibleCardCount())}`+transportNote(), "ok");
     } catch (error) {
         if (!controller.signal.aborted && state.searchController === controller && error?.name !== "AbortError") {
             console.error(error);
@@ -298,7 +299,7 @@ export async function downloadApp(packageName) {
         const app = await getDetails(packageName,{fresh:true});
         let entries = [];
         try { entries = downloadEntries(await api.downloadV2(app.appId)); }
-        catch (error) { console.warn("RuStore v2 недоступен, используем v1", error?.message); }
+        catch (error) { if([401,403,429].includes(error.status))throw error; console.warn("RuStore v2 недоступен, используем v1", error?.message); }
         if (!entries.length) entries = downloadEntries(await api.downloadV1(app.appId));
         if (!entries.length) throw new Error("RuStore не вернул ссылку на APK");
         content.innerHTML = `<div class="download-summary"><img src="${escapeHtml(app.iconUrl || "")}" alt=""><div><strong>${escapeHtml(app.appName)}</strong><span>${escapeHtml(app.versionName || "")}</span></div></div><div class="download-list">${entries.map((entry, index) => `<a href="${escapeHtml(entry.url)}" rel="noopener noreferrer" download="${escapeHtml(downloadName(entry, index, app))}"><span>${entries.length === 1 ? "Скачать APK" : `Скачать файл ${index + 1}`}</span><small>${escapeHtml(downloadName(entry, index, app))}</small></a>`).join("")}</div><p class="modal-note">Ссылки временные и ведут напрямую на CDN RuStore.</p>`;

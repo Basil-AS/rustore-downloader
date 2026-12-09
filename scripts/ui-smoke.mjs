@@ -34,7 +34,7 @@ async function mock(route){
   if(route.request().method()==="OPTIONS")return route.fulfill({status:204,headers});
   const json=body=>route.fulfill({status:200,headers,contentType:"application/json",body:JSON.stringify(body)});
   const proto=body=>route.fulfill({status:200,headers,contentType:"application/x-protobuf",body});
-  if(u.origin===worker||u.hostname==="api.rustore.ru"){
+  if(u.origin===worker||u.hostname==="api.rustore.ru"||u.hostname==="backapi.rustore.ru"){
     if(store==="rustore"){
       if(path==="/api/health")return json({ok:true,store:"rustore"});
       const row={...app,appId:123,appName,shortDescription:"Fixture",fileSize:apk.length,averageUserRating:4.5,totalRatings:10};

@@ -9,6 +9,10 @@
     const VERSION_CACHE_KEY = "rustore:version-code:v8";
     const RESPONSE_CACHE_PREFIX = "rustore:response:v10:";
     const DEFAULT_TIMEOUT_MS = 20000;
+    const DIRECT_TIMEOUT_MS = 4000;
+    const DIRECT_COOLDOWN_MS = 30000;
+    const directCooldown = new Map();
+    let lastTransport = null;
     const NO_TRANSPORT_MESSAGE = "Для доступа к RuStore API нужен серверный транспорт. Используйте Cloudflare Workers/Pages, Vercel или укажите CorsProxy API key.";
 
     function readSessionCache(key) {
@@ -78,7 +82,12 @@
         return `/api${target.pathname}${target.search}`;
     }
 
+    function transportPreference() {
+        const mode=getStoredValue("rustore:transport");
+        return ["direct","worker"].includes(mode)?mode:"auto";
+    }
     function getTransportMode() {
+        if(transportPreference()!=="worker")return transportPreference()==="direct"?"direct-only":"direct-first";
         const platform = sameOriginPlatform();
         if (platform) return platform;
         if (isGitHubPages()) return "github-pages-via-cloudflare";
@@ -87,8 +96,19 @@
         return "unconfigured";
     }
 
-    function transportCandidates(targetUrl, versionCode) {
+    function transportCandidates(targetUrl, versionCode, method) {
+        const target=new URL(targetUrl);
+        if(target.origin!==RUSTORE_ORIGIN)throw new Error("Untrusted RuStore API origin");
+        const preference=transportPreference();
+        const key=method+" "+target.pathname.replace(/\/(?:overallInfo|allAppVersionWhatsNew)\/[^/]+$/,"/    function transportCandidates(targetUrl, versionCode) {
+        const candidates = [];".replace(/^\//,""));
+        // Cool down a failing endpoint family, not the entire store. The
+        // exact metadata path may have different CORS behavior from search.
+        const group=method+" "+target.pathname.replace(/(\/(?:overallInfo|allAppVersionWhatsNew))\/[^/]+$/,"$1/:id");
         const candidates = [];
+        if(preference!=="worker"&&(preference==="direct"||!(directCooldown.get(group)>Date.now())))
+            candidates.push({name:"direct",url:target.href,forwardVersionHeader:true,group});
+        if(preference==="direct")return candidates;
         if (canUseSameOriginProxy()) candidates.push({ name: "same-origin-api", url: apiPathFromTarget(targetUrl), forwardVersionHeader: true });
         if (isGitHubPages()) candidates.push({ name: "github-pages-cloudflare-api", url: `${CLOUDFLARE_WORKER_ORIGIN}${apiPathFromTarget(targetUrl)}`, forwardVersionHeader: true });
 
@@ -110,14 +130,14 @@
     async function rawProxyFetch(targetUrl, init = {}, { versionCode = FALLBACK_VERSION_CODE, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
         const safeInit = init || {};
         safeInit.signal?.throwIfAborted();
-        const candidates = transportCandidates(targetUrl, versionCode);
+        const candidates = transportCandidates(targetUrl, versionCode, String(safeInit.method||"GET").toUpperCase());
         if (candidates.length === 0) throw new Error(NO_TRANSPORT_MESSAGE);
         let lastError;
 
         for (const candidate of candidates) {
             safeInit.signal?.throwIfAborted();
             const timeoutController = new AbortController();
-            const timeout = setTimeout(() => timeoutController.abort(), timeoutMs);
+            const timeout = setTimeout(() => timeoutController.abort(), candidate.name==="direct"?Math.min(timeoutMs,DIRECT_TIMEOUT_MS):timeoutMs);
             try {
                 const headers = new Headers(safeInit.headers || {});
                 if (!headers.has("Accept")) headers.set("Accept", "application/json");
@@ -127,13 +147,40 @@
                     headers,
                     cache: "no-store",
                     signal: combineSignals(safeInit.signal, timeoutController.signal),
-                    referrerPolicy: "no-referrer"
+                    referrerPolicy: "no-referrer",
+                    credentials: "omit"
                 });
-                if (response.ok || ![401, 403, 429, 502, 503, 504].includes(response.status)) return response;
-                await response.body?.cancel().catch(() => {});
-                lastError = new Error(`${candidate.name}: HTTP ${response.status}`);
+                if ([408, 502, 503, 504].includes(response.status)) {
+                    void response.body?.cancel().catch(() => {});
+                    lastError = new Error(`${candidate.name}: HTTP ${response.status}`);
+                    lastError.status=response.status;
+                    if(candidate.group)directCooldown.set(candidate.group,Date.now()+DIRECT_COOLDOWN_MS);
+                    continue;
+                }
+                // Respect authorization, not-found and rate-limit responses.
+                // Never try another transport to circumvent them.
+                if([401,403,429].includes(response.status)){
+                    void response.body?.cancel().catch(()=>{});
+                    const error=new Error(`RuStore HTTP ${response.status}`);
+                    error.status=response.status;throw error;
+                }
+                const body=await response.text();
+                let data;
+                try{data=JSON.parse(body)}catch{
+                    const error=new Error("RuStore вернул некорректный JSON");
+                    error.status=response.ok?502:response.status;throw error;
+                }
+                if(!data||typeof data!=="object"||Array.isArray(data)){
+                    const error=new Error("RuStore вернул некорректную структуру ответа");
+                    error.status=response.ok?502:response.status;throw error;
+                }
+                safeInit.signal?.throwIfAborted();
+                lastTransport=candidate.name;
+                if(candidate.group)directCooldown.delete(candidate.group);
+                return {response,data};
             } catch (error) {
-                if (safeInit.signal?.aborted) throw error;
+                if (safeInit.signal?.aborted || (error.status&&error.status<500&&error.status!==408)) throw error;
+                if(candidate.group)directCooldown.set(candidate.group,Date.now()+DIRECT_COOLDOWN_MS);
                 lastError = timeoutController.signal.aborted
                     ? new Error(`${candidate.name}: превышено время ожидания`)
                     : error;
@@ -162,16 +209,12 @@
 
         const versionCode = await getVersionCode();
         let lastError;
-        const attempts = options.attempts ?? (method === "GET" ? 2 : 1);
+        const attempts = options.attempts ?? 1;
         for (let attempt = 0; attempt < attempts; attempt += 1) {
             init?.signal?.throwIfAborted();
             try {
-                const response = await rawProxyFetch(targetUrl, init, { versionCode, timeoutMs: options.timeoutMs || DEFAULT_TIMEOUT_MS });
-                const text = await response.text();
+                const {response,data} = await rawProxyFetch(targetUrl, init, { versionCode, timeoutMs: options.timeoutMs || DEFAULT_TIMEOUT_MS });
                 init?.signal?.throwIfAborted();
-                let data;
-                try { data = JSON.parse(text); }
-                catch { const error=new Error(`RuStore вернул некорректный JSON (HTTP ${response.status})`);error.status=response.status===404?404:502;throw error; }
                 if (!response.ok) {
                     const error = new Error(`HTTP ${response.status}: ${data?.message || data?.error?.message || "ошибка запроса"}`);
                     error.status = response.status;
@@ -185,7 +228,7 @@
                 if (init?.signal?.aborted || error?.name === "AbortError") throw error;
                 lastError = error;
                 if (String(error?.message || "").includes("нужен серверный транспорт")) break;
-                if (error.status && error.status < 500 && error.status !== 429) break;
+                if (error.status && error.status < 500) break;
                 if (attempt + 1 < attempts) await new Promise(resolve => setTimeout(resolve, 450));
             }
         }
@@ -209,6 +252,12 @@
     const api = {
         getVersionCode,
         getTransportMode,
+        getLastTransport:()=>lastTransport,
+        setTransportPreference(value){
+            if(!["auto","direct","worker"].includes(value))throw new Error("Unknown transport");
+            localStorage.setItem("rustore:transport",value);
+            directCooldown.clear();lastTransport=null;
+        },
         async health(){try{const url=canUseSameOriginProxy()?"/api/health":CLOUDFLARE_WORKER_ORIGIN+"/api/health";const r=await fetch(url,{cache:"no-store",signal:AbortSignal.timeout(8000)});const d=await r.json();return {ok:r.ok&&d.ok===true};}catch{return {ok:false};}},
         isConfigured: () => getTransportMode() !== "unconfigured",
         search(query, pageNumber = 0, pageSize = 12, signal) {

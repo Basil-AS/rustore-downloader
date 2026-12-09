@@ -33,3 +33,27 @@ test("same-origin worker preflight is allowed; upstream redirects are rejected",
     assert.equal(res.status, 502);
   } finally {globalThis.fetch = previous;}
 });
+
+test("direct-first metadata uses RuStore without contacting Worker",async()=>{
+ const calls=[];const api=frontend(async(url,init)=>{calls.push(String(url));assert.equal(init.headers.get("ruStoreVerCode"),"110802");return Response.json({code:"OK",body:{packageName:"com.example.app"}})});
+ assert.equal((await api.info("com.example.app")).body.packageName,"com.example.app");
+ assert.equal(calls.length,1);assert.match(calls[0],/^https:\/\/backapi\.rustore\.ru\//);assert.equal(api.getLastTransport(),"direct");
+});
+test("direct network failure uses Worker, cooldown prevents repeat direct failure",async()=>{
+ const calls=[];const api=frontend(async url=>{calls.push(new URL(url).hostname);if(calls.at(-1)==="backapi.rustore.ru")throw new TypeError("network");return Response.json({code:"OK",body:{content:[]}})});
+ await api.search("one");await api.search("two");
+ assert.deepEqual(calls,["backapi.rustore.ru","rustore-downloader.basil-as.workers.dev","rustore-downloader.basil-as.workers.dev"]);
+ assert.equal(api.getLastTransport(),"github-pages-cloudflare-api");
+});
+test("direct 401/403/429 and valid 404 are not retried through another transport",async()=>{
+ for(const status of [401,403,429,404]){
+  const calls=[];const api=frontend(async url=>{calls.push(url);return Response.json({code:"NOT_FOUND",message:"test"},{status})});
+  await assert.rejects(api.info("com.example.app"),e=>e.status===status);
+  assert.equal(calls.length,1);
+ }
+});
+test("direct-only mode does not contact Worker",async()=>{
+ const calls=[];const api=frontend(async url=>{calls.push(String(url));throw new TypeError("network")});api.setTransportPreference("direct");
+ await assert.rejects(api.info("com.example.app"));
+ assert.equal(calls.length,1);assert.match(calls[0],/^https:\/\/backapi\.rustore\.ru\//);
+});
