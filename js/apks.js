@@ -65,10 +65,11 @@ export function parseManifest(input){
       if(count>200000||p+header+4*(count+styleCount)>start||start>limit||limit>end)fail("APK: повреждённый string pool");
       const len8=i=>{if(i>=limit)fail("APK: XML string overflow");const n=a[i++];if(n&128){if(i>=limit)fail("APK: XML string overflow");return [((n&127)<<8)|a[i],i+1]}return[n,i]};
       const len16=i=>{if(i+2>limit)fail("APK: XML string overflow");const n=u16(i);if(n&32768){if(i+4>limit)fail("APK: XML string overflow");return [((n&32767)*65536)+u16(i+2),i+4]}return[n,i+2]};
+      const poolOffset=p;
       strings=id=>{
         if(id===0xffffffff)return null;
         if(id>=count)fail("APK: XML string index");
-        let i=start+u32(p+header+4*id),n;
+        let i=start+u32(poolOffset+header+4*id),n;
         if(i<start||i>=limit)fail("APK: XML string offset");
         if(utf8){[,i]=len8(i);[n,i]=len8(i);if(i+n>=limit||a[i+n]!==0)fail("APK: XML string overflow");return dec.decode(a.subarray(i,i+n))}
         [n,i]=len16(i);if(i+n*2+2>limit||u16(i+n*2)!==0)fail("APK: XML string overflow");return new TextDecoder("utf-16le").decode(a.subarray(i,i+n*2));
