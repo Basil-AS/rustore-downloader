@@ -1,0 +1,21 @@
+name: RuStore production APKS acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scripts/verify-apks-production.mjs','.github/workflows/apks-production.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: |
+          npm install --prefix "$RUNNER_TEMP/split-test" --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/split-test/node_modules/.bin/playwright" install --with-deps chromium
+      - run: NODE_PATH="$RUNNER_TEMP/split-test/node_modules" node scripts/verify-apks-production.mjs
