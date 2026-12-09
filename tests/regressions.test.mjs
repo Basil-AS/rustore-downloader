@@ -57,3 +57,20 @@ test("direct-only mode does not contact Worker",async()=>{
  await assert.rejects(api.info("com.example.app"));
  assert.equal(calls.length,1);assert.match(calls[0],/^https:\/\/backapi\.rustore\.ru\//);
 });
+
+test("split relay uses only a verified current RuStore delivery, never a caller URL",async()=>{
+ const old=globalThis.fetch,calls=[],pkg="com.example.app",hash="abcdefgh12345678";
+ globalThis.fetch=async (input,init)=>{
+   const u=new URL(input);calls.push(u.hostname+u.pathname);
+   if(u.hostname==="backapi.rustore.ru"&&u.pathname.includes("overallInfo"))return Response.json({code:"OK",body:{appId:123,packageName:pkg,versionCode:12}});
+   if(u.hostname==="backapi.rustore.ru")return Response.json({code:"OK",body:{versionCode:12,downloadUrls:[{url:"https://static.rustore.ru/base.apk",hash,size:4},{url:"https://static.rustore.ru/split.apk",hash:"anotherhash12345",size:5}]}});
+   assert.equal(u.href,"https://static.rustore.ru/base.apk");return new Response(Uint8Array.from([80,75,3,4]),{headers:{"content-length":"4"}});
+ };
+ try{
+  const path="https://worker.example/api/v1/apks-part?package="+pkg+"&versionCode=12&size=4&hash="+hash+"&url=https://evil.example";
+  const request=new Request(path,{headers:{Origin:"https://basil-as.github.io"}});
+  const result=await worker.fetch(request,{});assert.equal(result.status,200);assert.deepEqual([...new Uint8Array(await result.arrayBuffer())],[80,75,3,4]);assert.equal(calls.length,3);
+  const mismatch=await worker.fetch(new Request(path.replace("versionCode=12","versionCode=13"),{headers:{Origin:"https://basil-as.github.io"}}),{});assert.equal(mismatch.status,409);
+  const denied=await worker.fetch(new Request(path,{headers:{Origin:"https://evil.example"}}),{});assert.equal(denied.status,403);
+ }finally{globalThis.fetch=old}
+});
