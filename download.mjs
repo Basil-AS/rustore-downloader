@@ -454,15 +454,15 @@ export async function download(adapter,pkg,root,store,opts={}){
     }catch(e){if(attempt===3||[400,401,403,404,409,422].includes(e.status))throw e;const delay=Math.max(e.retryAfter||0,Math.min(30,(e.status===429?10:2)*2**attempt));console.warn("  RETRY",cleanError(e),"in "+delay+"s");await sleep(delay*1000)}
   }
 }
-function help(store){return `APK Downloader / ${store}
+function help(store){const filename=store==="google-play"?"download_googleplay.mjs":`download_${store}.mjs`;return `APK Downloader / ${store}
 Node.js 22+ only. Windows, macOS, Linux; no external ZIP tools or npm packages.
 
-  node download.mjs [download] PACKAGE [PACKAGE ...] [--output DIR]
-  node download.mjs --file packages.txt
-  node download.mjs --failed
-  node download.mjs search "app name"
-  node download.mjs details PACKAGE
-  node download.mjs resolve PACKAGE
+  node ${filename} [download] PACKAGE [PACKAGE ...] [--output DIR]
+  node ${filename} --file packages.txt
+  node ${filename} --failed
+  node ${filename} search "app name"
+  node ${filename} details PACKAGE
+  node ${filename} resolve PACKAGE
 
 --file, -f FILE    Read packages (repeatable); # comments, whitespace/comma/semicolon
 --output, -o DIR   Output directory (default: current working directory)

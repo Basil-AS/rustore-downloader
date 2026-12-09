@@ -191,18 +191,18 @@ The three repositories share `js/family.js`, `tests/family.test.mjs` and `script
 
 ## Downloader Family 2.0 — API и пакетная загрузка
 
-В веб-интерфейсе нажмите **API и скрипты**. Вкладка API содержит реальные маршруты этого магазина, примеры curl и ограничения протокола. Вкладка «Пакетная загрузка» даёт самостоятельный файл [download.mjs](https://basil-as.github.io/rustore-downloader/download.mjs) с общим CLI для всех трёх магазинов.
+В веб-интерфейсе нажмите **API и скрипты**. Вкладка API содержит реальные маршруты этого магазина, примеры curl и ограничения протокола. Вкладка «Пакетная загрузка» даёт самостоятельный файл [download_rustore.mjs](https://basil-as.github.io/rustore-downloader/download_rustore.mjs) с общим CLI для всех трёх магазинов. Старое имя `download.mjs` сохранено как идентичный совместимый алиас.
 
 Требуется только Node.js 22+ (Windows, macOS, Linux). `zip`, `unzip`, Git Bash, WSL и npm-пакеты не нужны. APK проверяются потоково (ZIP/ZIP64, CRC32 и AndroidManifest.xml); APKS собирается средствами Node.js без изменения APK. Файл Google Play включает собственный проверенный браузерный протокол проекта, а не обращается к произвольному стороннему прокси.
 
 ```bash
-node download.mjs com.vkontakte.android
-node download.mjs --file packages.txt
-node download.mjs --failed
-node download.mjs search "example"
-node download.mjs details com.vkontakte.android
-node download.mjs resolve com.vkontakte.android
-node download.mjs --help
+node download_rustore.mjs com.vkontakte.android
+node download_rustore.mjs --file packages.txt
+node download_rustore.mjs --failed
+node download_rustore.mjs search "example"
+node download_rustore.mjs details com.vkontakte.android
+node download_rustore.mjs resolve com.vkontakte.android
+node download_rustore.mjs --help
 ```
 
 Список: по одному package name на строку или через пробел, запятую, точку с запятой; комментарии начинаются с `#`. По умолчанию готовые файлы сохраняются в текущий рабочий каталог: `<package>-<version>-<versionCode>-<store>[-profile].apk` или `.apks`. `--output DIR` меняет каталог. Split APK упаковываются в один APKS без изменения исходных байтов; отдельные части и служебные файлы после успеха удаляются. Обязательные OBB сохраняются отдельно. `--keep-files` оставляет отдельные APK и `delivery.json` в каталоге `.parts` для анализа. `failed-<store>.txt` остаётся только при ошибках или прерывании. При наличии подтверждённых upstream-хешей готовый файл можно переиспользовать; иначе он скачивается заново. Старые каталоги не удаляются автоматически. Команда `resolve` возвращает временные ссылки: не публикуйте их.

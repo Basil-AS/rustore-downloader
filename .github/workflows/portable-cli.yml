@@ -24,3 +24,4 @@ jobs:
       - run: node scripts/build-cli.mjs --check
       - run: node --test tests/batch.test.mjs tests/portable-zip.test.mjs
       - run: node download.mjs --help
+      - run: node --input-type=module -e 'import {CLI_FILES} from "./js/family.js";import{readFileSync as r}from"node:fs";import{execFileSync as e}from"node:child_process";const s=r("index.html","utf8").match(/data-store="([^"]+)"/)[1];e(process.execPath,[CLI_FILES[s],"--help"],{stdio:"inherit"})'

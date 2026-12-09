@@ -28,6 +28,7 @@ jobs:
           npm test
           npm run build
           cmp download.mjs dist/download.mjs
+          node --input-type=module -e 'import {CLI_FILES} from "./js/family.js";import{readFileSync as r}from"node:fs";const s=r("index.html","utf8").match(/data-store="([^"]+)"/)[1],n=CLI_FILES[s];if(!r(n).equals(r("dist/"+n)))process.exit(1)'
       - name: Install isolated browser tools
         run: |
           npm install --prefix "$RUNNER_TEMP/family-ui" --no-audit --no-fund playwright@1.56.1 jszip@3.10.1

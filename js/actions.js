@@ -1,7 +1,8 @@
+import {localApksMarkup,bindFilePicker} from "./family-components.js?v=2.1.0";
 import { api, PACKAGE_RE, detailsCache, state, dom, $, escapeHtml, formatDate, formatNumber, mergeApp, deduplicateApps } from "./common.js";
 import { setStatus, emptyState, loadingState, showError, cardMarkup, showModal } from "./render.js";
 
-import { buildApks, readApkResponse, trustedRuStoreCdn, MAX_APKS_BYTES } from "./apks.js?v=20261209-2";
+import { buildApks, readApkResponse, trustedRuStoreCdn, MAX_APKS_BYTES } from "./apks.js?v=20261209-3";
 let activeDownload=null;
 const PACKAGE_PREFIX_RE = /^[a-zA-Z][\w]*(?:\.[\w]+)+\.$/;
 const PACKAGE_LIKE_RE = /^[a-zA-Z][\w]*(?:\.[\w]*)+$/;
@@ -317,7 +318,7 @@ async function fetchSplit(entry,app,signal){
     }
 }
 function bindBundle(content,app,entries,controller){
-    const button=content.querySelector("[data-bundle]"),cancel=content.querySelector("[data-cancel-bundle]"),status=content.querySelector("[data-bundle-status]"),input=content.querySelector("[data-local-apks]");
+    const button=content.querySelector("[data-bundle]"),cancel=content.querySelector("[data-cancel-bundle]"),status=content.querySelector("[data-bundle-status]");
     let running=null;
     const build=async(local)=>{
         if(running)return;
@@ -336,11 +337,11 @@ function bindBundle(content,app,entries,controller){
             status.textContent="Проверяем package, version и splits…";
             const bundle=await buildApks(blobs,app,{expectedSizes:sizes,signal,onProgress:(i,n)=>status.textContent="Сборка APKS: "+i+"/"+n});
             signal.throwIfAborted();saveBundle(bundle,app);status.textContent="APKS собран. Подпись издателя браузером не проверяется.";
-        }catch(e){status.textContent=signal.aborted?"Загрузка отменена":e.message+". Можно скачать отдельные APK и собрать их локально или использовать download.mjs."}
+        }catch(e){status.textContent=signal.aborted?"Загрузка отменена":e.message+". Можно скачать отдельные APK и собрать их локально или использовать download_rustore.mjs."}
         finally{task.abort();running=null;button.disabled=false;cancel.hidden=true}
     };
     button.addEventListener("click",()=>void build(null));cancel.addEventListener("click",()=>running?.abort());
-    input.addEventListener("change",()=>{const files=Array.from(input.files||[]);input.value="";if(files.length)void build(files)});
+    bindFilePicker(content,files=>void build(files));
 }
 export async function downloadApp(packageName) {
     activeDownload?.abort();
@@ -374,7 +375,7 @@ export async function downloadApp(packageName) {
         content.replaceChildren(summary,desc);
         if(entries.length>1){
             const controls=document.createElement("div");
-            controls.innerHTML='<button class="button primary" type="button" data-bundle>Скачать APKS</button> <button class="button ghost" type="button" data-cancel-bundle hidden>Отмена</button><p class="modal-note" data-bundle-status>Сборка на устройстве. Проверяются версия, package name и splits.</p><details><summary>Собрать из уже скачанных APK</summary><input type="file" accept=".apk,application/vnd.android.package-archive" multiple data-local-apks><p class="modal-note">Файлы не отправляются на сервер.</p></details>';
+            controls.innerHTML='<div class="bundle-actions"><button class="button primary" type="button" data-bundle>Скачать APKS</button><button class="button ghost" type="button" data-cancel-bundle hidden>Отмена</button></div><p class="modal-note" role="status" data-bundle-status>Сборка на устройстве. Проверяются версия, package name и splits.</p>'+localApksMarkup();
             content.append(controls);bindBundle(content,app,entries,controller);
         }
         const note=document.createElement("p");note.className="modal-note";note.textContent="Отдельные APK скачиваются напрямую с CDN RuStore. Ссылки временные.";
