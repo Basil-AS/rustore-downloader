@@ -102,7 +102,7 @@ jobs:
           console.log('Worker CORS/API: OK');
           NODE
 
-      - name: Test GitHub Pages frontend through Cloudflare
+      - name: Test GitHub Pages direct failure with Cloudflare fallback
         shell: bash
         run: |
           node --input-type=module <<'NODE'
@@ -145,19 +145,20 @@ jobs:
           });
 
           vm.runInContext(fs.readFileSync('api-patch.js', 'utf8'), context, { filename: 'api-patch.js' });
-          assert.equal(window.RuStoreApi.getTransportMode(), 'github-pages-via-cloudflare');
+          assert.equal(window.RuStoreApi.getTransportMode(), 'direct-first');
           assert.equal(window.RuStoreApi.isConfigured(), true);
           const result = await window.RuStoreApi.search('VK');
           assert.equal(result.code, 'OK');
-          assert.equal(calls.length, 1);
-          assert.match(calls[0].url, /^https:\/\/rustore-downloader\.basil-as\.workers\.dev\/api\/applicationData\/apps\?/);
+          assert.equal(calls.length, 2);
+          assert.match(calls[0].url, /^https:\/\/backapi\.rustore\.ru\/applicationData\/apps\?/);
+          assert.match(calls[1].url, /^https:\/\/rustore-downloader\.basil-as\.workers\.dev\/api\/applicationData\/apps\?/);
           assert.match(calls[0].url, /pageSize=12/);
           assert.equal(new Headers(calls[0].init.headers).get('ruStoreVerCode'), '110802');
           assert.equal(calls.some(call => call.url.includes('/rustore-info/new-version')), false);
           console.log('GitHub Pages -> Cloudflare efficient transport: OK');
           NODE
 
-      - name: Test unknown static host fails clearly
+      - name: Test direct transport on independent static host
         shell: bash
         run: |
           node --input-type=module <<'NODE'
@@ -168,7 +169,7 @@ jobs:
           const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
           const window = {
             location: { href: 'https://example.invalid/', hostname: 'example.invalid' },
-            fetch: async () => { throw new Error('fetch must not be called without transport'); }
+            fetch: async () => Response.json({ code: 'OK', body: { packageName: 'com.vkontakte.android' } })
           };
           const context = vm.createContext({
             window,
@@ -180,8 +181,9 @@ jobs:
             console, Date, JSON
           });
           vm.runInContext(fs.readFileSync('api-patch.js', 'utf8'), context, { filename: 'api-patch.js' });
-          assert.equal(window.RuStoreApi.getTransportMode(), 'unconfigured');
-          assert.equal(window.RuStoreApi.isConfigured(), false);
-          await assert.rejects(() => window.RuStoreApi.info('com.vkontakte.android'), /нужен серверный транспорт/);
-          console.log('Unknown static host error: OK');
+          assert.equal(window.RuStoreApi.getTransportMode(), 'direct-first');
+          assert.equal(window.RuStoreApi.isConfigured(), true);
+          assert.equal((await window.RuStoreApi.info('com.vkontakte.android')).body.packageName, 'com.vkontakte.android');
+          assert.equal(window.RuStoreApi.getLastTransport(), 'direct');
+          console.log('Independent static host direct mode: OK');
           NODE

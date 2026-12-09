@@ -1,6 +1,6 @@
 import { $, dom, state, PACKAGE_RE } from "./common.js";
 import { setStatus, emptyState, hideModal, openPreview, updatePreview } from "./render.js";
-import { searchApps, getDetails, showDetails, showVersions, showComments, downloadApp, updateSuggestions, screenshots } from "./actions.js?v=20261203-7";
+import { searchApps, getDetails, showDetails, showVersions, showComments, downloadApp, updateSuggestions, screenshots } from "./actions.js?v=20261209-1";
 
 const PACKAGE_PREFIX_RE = /^[a-zA-Z][\w]*(?:\.[\w]+)+\.$/;
 const PACKAGE_LIKE_RE = /^[a-zA-Z][\w]*(?:\.[\w]*)+$/;
@@ -12,6 +12,8 @@ function transportReady() {
 
 function transportLabel(mode) {
     return ({
+        "direct-first": "Авто · напрямую, Worker в резерве",
+        "direct-only": "Только напрямую",
         "cloudflare-workers": "Cloudflare Workers",
         "cloudflare-pages": "Cloudflare Pages",
         "github-pages-via-cloudflare": "GitHub Pages + Cloudflare",
