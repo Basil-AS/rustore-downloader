@@ -1,4 +1,4 @@
-/* Downloader family 2.0.1 — shared design system. Store accent is the only theme variation. */
+/* Downloader family 2.1.0 — shared design system. Store accent is the only theme variation. */
 :root{color-scheme:light;--bg:#f4f6f9;--surface:#fff;--surface-soft:#f7f8fa;--text:#17212f;--muted:#526175;--line:#dce2e9;--border:var(--line);--primary:#395bd5;--primary-dark:#2644b2;--danger:#a42d26;--success:#19714b;--shadow:0 2px 6px #17212f08;--accent:var(--primary);--accent-text:#fff;--radius:14px;--shell:1200px}
 :root[data-store=rustore]{--primary:#3159ce;--primary-dark:#2343a8}
 :root[data-store=google-play]{--primary:#16754d;--primary-dark:#105c3c}
@@ -80,3 +80,64 @@
 .download-list a:hover{background:var(--primary-dark);border-color:var(--primary-dark)}
 .download-list small{color:inherit;opacity:.85}
 @media(max-width:360px){.family-header{padding:0 10px}.family-bar{justify-content:space-between}.family-tools{margin-left:0}.family-brand{flex:1 1 100%}.family-stores a{font-size:11px}.search-panel,.selected-panel,.card{padding:12px}.search-heading h2{font-size:17px}.search-control{--search-button-width:64px}}
+
+
+/* Shared controls, disclosures, file pickers and delivery surfaces. No UA widgets. */
+.family-disclosure,.delivery-contents,.diagnostics{min-width:0;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);overflow:hidden}
+.family-disclosure{margin:12px 0}
+.family-disclosure>summary,.delivery-contents>summary,.diagnostics>summary{display:flex;align-items:center;gap:10px;list-style:none;min-height:42px;padding:10px 12px;color:var(--text);background:var(--surface-soft);font:650 13px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer;overflow-wrap:anywhere}
+.family-disclosure>summary::-webkit-details-marker,.delivery-contents>summary::-webkit-details-marker,.diagnostics>summary::-webkit-details-marker{display:none}
+.family-disclosure>summary::before,.delivery-contents>summary::before,.diagnostics>summary::before{content:"";flex:0 0 7px;width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg);margin:0 4px 2px 2px;color:var(--muted)}
+.family-disclosure[open]>summary::before,.delivery-contents[open]>summary::before,.diagnostics[open]>summary::before{transform:rotate(45deg);margin-bottom:4px}
+.family-disclosure[open]>summary,.delivery-contents[open]>summary,.diagnostics[open]>summary{border-bottom:1px solid var(--line)}
+.family-disclosure>summary:hover,.delivery-contents>summary:hover,.diagnostics>summary:hover{color:var(--primary)}
+.family-disclosure>summary:focus-visible,.delivery-contents>summary:focus-visible,.diagnostics>summary:focus-visible{outline-offset:-3px}
+.family-disclosure-body{padding:12px}
+.family-file-picker{display:flex;align-items:center;gap:12px;min-width:0}
+.family-file-picker>.button{flex:0 0 auto}
+.family-file-selection{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--muted);font-size:13px}
+.family-file-picker input[type=file]{display:none}
+.family-disclosure-body .modal-note{margin:8px 0 0}
+input[type=file]::file-selector-button{font:650 13px/1.45 system-ui,sans-serif;min-height:38px;border:1px solid var(--line);border-radius:9px;padding:8px 13px;background:var(--surface);color:var(--text);cursor:pointer}
+select{appearance:none;-webkit-appearance:none;color:var(--text);background:var(--surface-soft);border:1px solid var(--line);border-radius:8px;padding:8px 32px 8px 10px;min-height:38px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m3 4 3 3 3-3' fill='none' stroke='%23828f9f' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-position:right 10px center;background-repeat:no-repeat}
+.search-profile,.region-control{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin:12px 0 0;font-size:13px;min-width:0}
+.search-profile label,.region-control label{display:flex;align-items:center;gap:8px;font-weight:650;min-width:0;color:var(--text)}
+.search-profile select,.region-control select,.select-row select,#commentsFilterOption{min-width:0;max-width:100%;height:auto;min-height:38px;padding:8px 32px 8px 10px;border:1px solid var(--line);border-radius:8px;background-color:var(--surface-soft);color:var(--text)}
+.search-profile>span,.region-control>span{color:var(--muted);min-width:0;overflow-wrap:anywhere}
+.modal-content{padding:20px;max-height:calc(100dvh - 40px);box-shadow:0 22px 70px #0004}
+.modal-content h2{font-size:20px;letter-spacing:-.025em;margin:0 42px 16px 0}
+.modal{background:#10182088;backdrop-filter:blur(3px)}
+.modal-close{width:38px;height:38px;border:1px solid var(--line);border-radius:9px;background:var(--surface);font-size:22px}
+.modal-close:hover{color:var(--primary);border-color:var(--primary)}
+.modal-note{color:var(--muted);font-size:13px}
+.modal-loading,.modal-error{font-size:13px}
+.download-summary{gap:12px;margin:0 0 10px;flex-wrap:wrap}
+.download-list{gap:8px;margin:12px 0}
+.download-list a{min-height:44px;background:var(--surface-soft);color:var(--text);border-color:var(--line)}
+.download-list a:only-child{background:var(--primary);color:var(--accent-text);border-color:var(--primary)}
+.download-list a:hover{color:var(--primary);border-color:var(--primary);background:var(--surface)}
+.download-list a:only-child:hover{background:var(--primary-dark);color:var(--accent-text)}
+.download-list small{font-size:12px;color:inherit}
+.bundle-actions,.archive-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
+.bundle-actions{margin-top:12px}
+#downloadResults>p{margin:8px 0;color:var(--muted);font-size:13px}
+.variant{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);overflow:hidden}
+.variant-head{border-radius:0;padding:14px;background:var(--surface)}
+.variant .delivery-contents{border:0;border-top:1px solid var(--line);border-radius:0}
+.diagnostics{padding:0}
+.diagnostics pre{margin:0;padding:12px}
+.family-app-description{padding:0 12px 12px;margin:12px 0 0}
+.family-app-header>div{min-width:0}
+.delivery>p{margin:8px 0 0;font-size:13px}
+.family-dialog,.modal-content{border-radius:var(--radius)}
+@media(max-width:560px){
+  .family-file-picker{align-items:flex-start;flex-direction:column;gap:8px}
+  .family-file-picker>.button{width:100%}
+  .modal-content{padding:15px;max-height:calc(100dvh - 24px)}
+  .modal-content h2{font-size:18px}
+  .search-profile,.region-control{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+  .search-profile label,.region-control label{display:grid;gap:4px}
+  .search-profile>span,.region-control>span{grid-column:1/-1}
+  .search-profile select,.region-control select{width:100%}
+  .bundle-actions>.button{flex:1}
+}

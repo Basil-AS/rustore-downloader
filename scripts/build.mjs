@@ -10,6 +10,7 @@ const assets = [
   "LICENSE",
   "NOTICE",
   ".nojekyll",
+  "download_rustore.mjs",
   "download.mjs"
 ];
 

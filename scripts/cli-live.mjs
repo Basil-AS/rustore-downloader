@@ -6,14 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyZip } from "./batch-core.mjs";
-const script=fileURLToPath(new URL("../download.mjs",import.meta.url));
+import { CLI_FILES } from "../js/family.js";
 const store=(await readFile(new URL("../index.html",import.meta.url),"utf8")).match(/data-store="([^"]+)"/)?.[1];
+const script=fileURLToPath(new URL("../"+CLI_FILES[store],import.meta.url));
 const sample={rustore:"com.vkontakte.android","google-play":"org.mozilla.firefox",appgallery:"com.huawei.smarthome"}[store];
 const profiles=store==="google-play"?[{pkg:sample,args:["--country","US","--locale","en-US"]},{pkg:"org.videolan.vlc",args:["--country","DE","--locale","en-US"]}]:[{pkg:sample,args:[]}];
 let success=false;
 for(const {pkg,args}of profiles){
  try{
-   const json=execFileSync(process.execPath,["download.mjs","resolve",pkg,...args],{encoding:"utf8",stdio:["ignore","pipe","pipe"],timeout:180000,maxBuffer:2*1024*1024});
+   const json=execFileSync(process.execPath,[script,"resolve",pkg,...args],{encoding:"utf8",stdio:["ignore","pipe","pipe"],timeout:180000,maxBuffer:2*1024*1024});
    const result=JSON.parse(json);assert.equal(result.app.packageName,pkg);assert.ok(result.app.versionName||result.app.versionCode);assert.ok(result.files.length);
    const f=result.files.find(x=>x.kind==="apk");assert.ok(f);
    const response=await fetch(f.url,{headers:{Range:"bytes=0-3"},redirect:"follow",signal:AbortSignal.timeout(60000)});if(!response.ok){
