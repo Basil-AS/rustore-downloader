@@ -1,6 +1,8 @@
 import { api, PACKAGE_RE, detailsCache, state, dom, $, escapeHtml, formatDate, formatNumber, mergeApp, deduplicateApps } from "./common.js";
 import { setStatus, emptyState, loadingState, showError, cardMarkup, showModal } from "./render.js";
 
+import { buildApks, readApkResponse, trustedRuStoreCdn, MAX_APKS_BYTES } from "./apks.js?v=20261209-2";
+let activeDownload=null;
 const PACKAGE_PREFIX_RE = /^[a-zA-Z][\w]*(?:\.[\w]+)+\.$/;
 const PACKAGE_LIKE_RE = /^[a-zA-Z][\w]*(?:\.[\w]*)+$/;
 const SEARCH_PAGE_SIZE = 12;
@@ -278,7 +280,7 @@ function downloadName(entry, index, app) {
 function downloadEntries(response) {
     const body = response?.body;
     const entries = Array.isArray(body?.downloadUrls) ? body.downloadUrls : [];
-    const candidates = [...entries, ...(body?.apkUrl ? [{ url: body.apkUrl }] : [])];
+    const candidates = entries.length ? entries : (body?.apkUrl ? [{url:body.apkUrl}] : []);
     const seen = new Set();
     return candidates.map(entry => typeof entry === "string" ? { url: entry } : entry)
         .filter(entry => {
@@ -291,19 +293,93 @@ function downloadEntries(response) {
         });
 }
 
+function saveBundle(blob,app){
+    const href=URL.createObjectURL(blob),link=document.createElement("a");
+    link.href=href;link.download=safeFileName(app.packageName+"-"+(app.versionName||app.versionCode)+"-rustore.apks");
+    document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(href),60000);
+}
+function partFallbackUrl(entry,app){
+    const u=new URL("https://rustore-downloader.basil-as.workers.dev/api/v1/apks-part");
+    if(location.hostname.endsWith(".workers.dev"))u.hostname=location.hostname;
+    for(const [k,v]of Object.entries({package:app.packageName,versionCode:app.versionCode,size:entry.size,hash:entry.hash??entry.sha256??""}))u.searchParams.set(k,String(v));
+    return u.href;
+}
+async function fetchSplit(entry,app,signal){
+    if(!trustedRuStoreCdn(entry.url))throw new Error("Неподтверждённый CDN; используйте CLI");
+    const size=Number(entry.size),deadline=()=>AbortSignal.any([signal,AbortSignal.timeout(600000)]);
+    const read=async(url)=>readApkResponse(await fetch(url,{signal:deadline(),credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer"}),size,signal);
+    try{return await read(entry.url)}
+    catch(e){
+        signal.throwIfAborted();
+        if(api.getTransportMode()==="direct-only"||e.status&&e.status<500||!(e instanceof TypeError)&&!e.status&&e.name!=="TimeoutError")throw e;
+        if(!entry.hash&&!entry.sha256)throw new Error("CDN не разрешает чтение; используйте CLI или локальную сборку");
+        return await read(partFallbackUrl(entry,app));
+    }
+}
+function bindBundle(content,app,entries,controller){
+    const button=content.querySelector("[data-bundle]"),cancel=content.querySelector("[data-cancel-bundle]"),status=content.querySelector("[data-bundle-status]"),input=content.querySelector("[data-local-apks]");
+    let running=null;
+    const build=async(local)=>{
+        if(running)return;
+        const task=new AbortController();running=task;button.disabled=true;cancel.hidden=false;
+        const signal=AbortSignal.any([controller.signal,task.signal]);
+        try{
+            const sizes=entries.map(e=>Number(e.size));
+            if(!local&&(!sizes.every(n=>Number.isSafeInteger(n)&&n>0)||sizes.reduce((s,n)=>s+n,0)>MAX_APKS_BYTES))throw new Error("Набор слишком большой или размер не подтверждён. Используйте CLI.");
+            let blobs=local;
+            if(!blobs){
+                blobs=Array(entries.length);let next=0,done=0;
+                status.textContent="Скачиваем APK…";
+                await Promise.all(Array.from({length:Math.min(2,entries.length)},async()=>{while(next<entries.length){signal.throwIfAborted();const i=next++;blobs[i]=await fetchSplit(entries[i],app,signal);status.textContent="Загружено: "+(++done)+"/"+entries.length}}));
+            }
+            if(blobs.length!==entries.length)throw new Error("Выберите все APK из одного набора");
+            status.textContent="Проверяем package, version и splits…";
+            const bundle=await buildApks(blobs,app,{expectedSizes:sizes,signal,onProgress:(i,n)=>status.textContent="Сборка APKS: "+i+"/"+n});
+            signal.throwIfAborted();saveBundle(bundle,app);status.textContent="APKS собран. Подпись издателя браузером не проверяется.";
+        }catch(e){status.textContent=signal.aborted?"Загрузка отменена":e.message+". Можно скачать отдельные APK и собрать их локально или использовать download.mjs."}
+        finally{task.abort();running=null;button.disabled=false;cancel.hidden=true}
+    };
+    button.addEventListener("click",()=>void build(null));cancel.addEventListener("click",()=>running?.abort());
+    input.addEventListener("change",()=>{const files=Array.from(input.files||[]);input.value="";if(files.length)void build(files)});
+}
 export async function downloadApp(packageName) {
-    const content = $("#downloadResults");
+    activeDownload?.abort();
+    const controller=new AbortController();activeDownload=controller;
+    const content = $("#downloadResults"),modal=$("#downloadModal");
     content.innerHTML = '<div class="modal-loading"><span class="spinner"></span> Получаем ссылки…</div>';
     showModal("downloadModal");
+    const watcher=new MutationObserver(()=>{if(!modal.classList.contains("show")){controller.abort();watcher.disconnect()}});
+    watcher.observe(modal,{attributes:true,attributeFilter:["class"]});
+    controller.signal.addEventListener("abort",()=>watcher.disconnect(),{once:true});
     try {
-        const app = await getDetails(packageName,{fresh:true});
-        let entries = [];
-        try { entries = downloadEntries(await api.downloadV2(app.appId)); }
-        catch (error) { if([401,403,429].includes(error.status))throw error; console.warn("RuStore v2 недоступен, используем v1", error?.message); }
-        if (!entries.length) entries = downloadEntries(await api.downloadV1(app.appId));
+        const app = await getDetails(packageName,{fresh:true});controller.signal.throwIfAborted();
+        let response,entries=[];
+        try { response=await api.downloadV2(app.appId,controller.signal);entries=downloadEntries(response); }
+        catch (error) { if(controller.signal.aborted||[401,403,429].includes(error.status))throw error; console.warn("RuStore v2 недоступен, используем v1", error?.message); }
+        if (!entries.length) {response=await api.downloadV1(app.appId,controller.signal);entries=downloadEntries(response)}
         if (!entries.length) throw new Error("RuStore не вернул ссылку на APK");
-        content.innerHTML = `<div class="download-summary"><img src="${escapeHtml(app.iconUrl || "")}" alt=""><div><strong>${escapeHtml(app.appName)}</strong><span>${escapeHtml(app.versionName || "")}</span></div></div><div class="download-list">${entries.map((entry, index) => `<a href="${escapeHtml(entry.url)}" rel="noopener noreferrer" download="${escapeHtml(downloadName(entry, index, app))}"><span>${entries.length === 1 ? "Скачать APK" : `Скачать файл ${index + 1}`}</span><small>${escapeHtml(downloadName(entry, index, app))}</small></a>`).join("")}</div><p class="modal-note">Ссылки временные и ведут напрямую на CDN RuStore.</p>`;
-    } catch (error) { content.innerHTML = `<p class="modal-error">${escapeHtml(error.message)}</p>`; }
+        const version=Number(response?.body?.versionCode);
+        if(version&&app.versionCode&&Number(app.versionCode)!==version)throw new Error("Версия изменилась, повторите запрос");
+        if(version)app.versionCode=version;
+        controller.signal.throwIfAborted();
+        const summary=document.createElement("div");summary.className="download-summary";
+        const title=document.createElement("strong");title.textContent=app.appName;summary.append(title);
+        const desc=document.createElement("p");desc.textContent="Версия "+(app.versionName||app.versionCode||"—")+" · APK: "+entries.length;
+        const list=document.createElement("div");list.className="download-list";
+        for(const [index,entry]of entries.entries()){
+            const link=document.createElement("a");link.href=entry.url;link.rel="noopener noreferrer";link.download=downloadName(entry,index,app);
+            const label=document.createElement("span");label.textContent=entries.length===1?"Скачать APK":"Скачать файл "+(index+1);
+            const name=document.createElement("small");name.textContent=downloadName(entry,index,app);link.append(label,name);list.append(link);
+        }
+        content.replaceChildren(summary,desc);
+        if(entries.length>1){
+            const controls=document.createElement("div");
+            controls.innerHTML='<button class="button primary" type="button" data-bundle>Скачать APKS</button> <button class="button ghost" type="button" data-cancel-bundle hidden>Отмена</button><p class="modal-note" data-bundle-status>Сборка на устройстве. Проверяются версия, package name и splits.</p><details><summary>Собрать из уже скачанных APK</summary><input type="file" accept=".apk,application/vnd.android.package-archive" multiple data-local-apks><p class="modal-note">Файлы не отправляются на сервер.</p></details>';
+            content.append(controls);bindBundle(content,app,entries,controller);
+        }
+        const note=document.createElement("p");note.className="modal-note";note.textContent="Отдельные APK скачиваются напрямую с CDN RuStore. Ссылки временные.";
+        content.append(list,note);
+    } catch (error) { if(!controller.signal.aborted)content.innerHTML = '<p class="modal-error">'+escapeHtml(error.message)+'</p>'; }
 }
 
 export async function updateSuggestions(query) {
