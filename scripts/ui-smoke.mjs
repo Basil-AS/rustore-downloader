@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { CLI_FILES } from "../js/family.js";
 import { createRequire } from "node:module";
 import { readFile,mkdir } from "node:fs/promises";
 import { resolve,join,extname,sep } from "node:path";
@@ -9,6 +10,7 @@ const root=fileURLToPath(new URL("../dist/",import.meta.url));
 const html=await readFile(join(root,"index.html"),"utf8"),store=html.match(/data-store="([^"]+)"/)?.[1];
 const repo=store+"-downloader",origin="https://basil-as.github.io",base=`${origin}/${repo}/`,worker=`https://${repo}.basil-as.workers.dev`;
 const output=resolve(process.env.UI_SCREENSHOTS||"ui-screenshots");await mkdir(output,{recursive:true});
+let multiFixture=false;
 const pkg="com.example.fixture",appName="Fixture App",versionName="1.2.3",versionCode=123,appId="C1234567";
 const app={appId,packageName:pkg,name:appName,developer:"Fixture publisher",versionName,versionCode,size:4096,minSdk:24,description:"A test fixture",store:"appgallery"};
 function vi(n){const a=[];let x=BigInt(n);while(x>127n){a.push(Number(x&127n)|128);x>>=7n}a.push(Number(x));return Buffer.from(a)}
@@ -41,7 +43,7 @@ async function mock(route){
       if(path.includes("suggest"))return json(path.includes("/v1/")?{suggests:[]}:{code:"OK",body:[]});
       if(path.includes("overallInfo"))return json({code:"OK",body:row});
       if(path.endsWith("/apps"))return json({code:"OK",body:{content:[row],totalPages:1}});
-      if(path.endsWith("/download-link"))return json({code:"OK",body:{downloadUrls:[{url:"https://cdn.rustore.ru/test.apk",size:apk.length}],versionCode}});
+      if(path.endsWith("/download-link"))return json({code:"OK",body:{downloadUrls:[{url:"https://cdn.rustore.ru/test.apk",size:apk.length},...(multiFixture?[{url:"https://cdn.rustore.ru/split.apk",size:apk.length}]:[])],versionCode}});
     }
     if(store==="appgallery"){
       if(path.endsWith("/health"))return json({ok:true,store,configured:true,capabilities:{regionSelection:true,regionSelectionMode:"server"}});
@@ -114,9 +116,9 @@ try{
   await page.locator("#familyToolsButton").click();await page.locator("#familyTools").waitFor({state:"visible"});
   await page.locator("#familyApiPanel").getByRole("heading",{name:"Методы"}).waitFor();
   await page.screenshot({path:join(output,name+"-api.png")});
-  await page.locator("#familyCliTab").click();await page.locator("#familyCliPanel").getByRole("link",{name:"Скачать download.mjs"}).waitFor();
-  const source=await readFile(join(root,"download.mjs"),"utf8");assert.match(source,/await run\(/);assert.match(source,/parsePackages/);
-  const scriptDownload=page.waitForEvent("download");await page.locator("#familyCliPanel").getByRole("link",{name:"Скачать download.mjs"}).click();const savedScript=await scriptDownload;assert.equal(savedScript.suggestedFilename(),"download.mjs");assert.equal(await readFile(await savedScript.path(),"utf8"),source);
+  await page.locator("#familyCliTab").click();await page.locator("#familyCliPanel").getByRole("link",{name:"Скачать "+CLI_FILES[store]}).waitFor();
+  const source=await readFile(join(root,CLI_FILES[store]),"utf8");assert.match(source,/await run\(/);assert.match(source,/parsePackages/);
+  const scriptDownload=page.waitForEvent("download");await page.locator("#familyCliPanel").getByRole("link",{name:"Скачать "+CLI_FILES[store]}).click();const savedScript=await scriptDownload;assert.equal(savedScript.suggestedFilename(),CLI_FILES[store]);assert.equal(await readFile(await savedScript.path(),"utf8"),source);
   await page.screenshot({path:join(output,name+"-script.png")});
   await page.keyboard.press("Escape");assert.equal(await page.locator("#familyTools").isVisible(),false);
   const old=await page.locator("html").getAttribute("data-theme");await page.locator("#familyTheme").click();assert.notEqual(await page.locator("html").getAttribute("data-theme"),old);await page.locator("#familyTheme").click();
@@ -132,6 +134,20 @@ try{
     assert.match(await page.locator("#downloadModal .download-list a").first().getAttribute("href"),/^https:\/\/cdn\.rustore\.ru/);
     const pending=page.waitForEvent("download");await page.locator("#downloadModal .download-list a").first().click();const dl=await pending;assert.match(dl.suggestedFilename(),/\.apk$/);assert.deepEqual(await readFile(await dl.path()),apk);
     await page.keyboard.press("Escape");
+    multiFixture=true;
+    await page.locator(".app-card [data-action=download]").first().click();
+    await page.locator("[data-bundle]").waitFor({timeout:15000});
+    const disclosure=page.locator(".family-local-apks");
+    await disclosure.locator("summary").click();
+    assert.equal(await disclosure.locator("input[type=file]").isVisible(),false);
+    assert.equal(await disclosure.locator("[data-pick-apks]").isVisible(),true);
+    const geometry=await disclosure.locator("[data-pick-apks]").evaluate(e=>({height:e.getBoundingClientRect().height,radius:getComputedStyle(e).borderRadius,font:getComputedStyle(e).fontSize}));
+    assert.ok(geometry.height>=38);assert.equal(geometry.radius,"9px");assert.equal(geometry.font,"13px");
+    await page.screenshot({path:join(output,name+"-local-apks.png")});
+    await disclosure.locator("input[type=file]").setInputFiles([{name:"base.apk",mimeType:"application/vnd.android.package-archive",buffer:apk},{name:"split.apk",mimeType:"application/vnd.android.package-archive",buffer:apk}]);
+    await disclosure.locator("[data-file-selection]").filter({hasText:"Выбрано файлов: 2"}).waitFor();
+    await page.locator("[data-bundle-status]").filter({hasText:"использовать"}).waitFor({timeout:10000});
+    await page.keyboard.press("Escape");multiFixture=false;
   }else if(store==="appgallery"){
     const selector=page.locator("#appgalleryRegion");
     for(const region of ["ru","cn","asia","eu","auto"]){
@@ -139,7 +155,7 @@ try{
       await page.locator("#appgalleryRegionInfo").filter({hasText:"Страна каталога: "+(region==="cn"?"CN":"US")}).waitFor();
       await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).click();
       const btn=page.locator("#delivery").getByRole("link",{name:"Скачать APK"});await btn.waitFor({timeout:15000});
-      const href=new URL(await btn.getAttribute("href"));assert.equal(href.origin,worker);assert.equal(href.pathname,"/api/v1/download");assert.equal(href.searchParams.get("region"),region);assert.equal(href.searchParams.get("package"),pkg);
+      const href=new URL(await btn.getAttribute("href"));assert.equal(href.origin,worker);assert.equal(href.pathname,"/api/v1/download");assert.equal(href.searchParams.get("region"),region==="auto"?"eu":region);assert.equal(href.searchParams.get("package"),pkg);
       const pending=page.waitForEvent("download");await btn.click();const dl=await pending;
       assert.match(dl.suggestedFilename(),/\.apk$/);assert.deepEqual(await readFile(await dl.path()),apk);
     }
