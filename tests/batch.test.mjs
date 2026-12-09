@@ -38,3 +38,28 @@ test("Huawei Russian CDN redirects remain trusted only under exact HTTPS suffix"
   assert.throws(()=>secureUrl("https://dbankcdn.ru.evil.example/a.apk","appgallery"));
   assert.throws(()=>secureUrl("http://appdl-drcn.dbankcdn.ru/a.apk","appgallery"));
 });
+
+test("RuStore CLI direct-first, network failover, forced transport",async()=>{
+ const calls=[];const mock=async url=>{
+   calls.push(new URL(url).hostname);
+   if(calls.length===1)throw new TypeError("network");
+   return Response.json({code:"OK",body:{...app,appId:123,appName:"Example"}});
+ };
+ const a=createAdapter("rustore",{},[],mock);
+ assert.equal((await a.details(pkg)).packageName,pkg);await a.details(pkg);
+ assert.deepEqual(calls,["backapi.rustore.ru","rustore-downloader.basil-as.workers.dev","rustore-downloader.basil-as.workers.dev"]);
+ for(const transport of ["direct","worker"]){
+   const seen=[];await createAdapter("rustore",{transport},[],async url=>{seen.push(new URL(url).hostname);return Response.json({code:"OK",body:{...app,appId:123}})}).details(pkg);
+   assert.deepEqual(seen,[transport==="direct"?"backapi.rustore.ru":"rustore-downloader.basil-as.workers.dev"]);
+ }
+ assert.throws(()=>parseCli(["--transport","invalid"]));
+});
+test("CLI does not switch transport on authorization or rate-limit failure",async()=>{
+ for(const status of [401,403,404,429]){
+  let count=0;const a=createAdapter("rustore",{},[],async()=>{count++;return Response.json({code:"ERROR"},{status})});
+  await assert.rejects(a.details(pkg),e=>e.status===status);assert.equal(count,1);
+ }
+});
+test("AppGallery explicit direct mode refuses unbundled runtime instead of contacting Worker",()=>{
+ assert.throws(()=>createAdapter("appgallery",{transport:"direct"},[]),/Direct metadata transport is unavailable/);
+});

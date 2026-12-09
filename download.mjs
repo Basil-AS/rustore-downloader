@@ -57,6 +57,14 @@ function nonempty(v){return typeof v==="string"&&v.trim()?v.trim():null}
 function safeInt(v){const n=Number(v);return Number.isSafeInteger(n)&&n>0?n:null}
 function partName(s){const x=String(s??"").replace(/[^A-Za-z0-9._-]/g,"_").slice(0,120);if(!x||x==="."||x==="..")throw new Error("Invalid file or version name");return x}
 function safeName(s,extension){const name=partName(s);if(name!==s||!name.toLowerCase().endsWith(extension)||basename(name)!==name)throw new Error("Invalid delivery file name");return name}
+function trustedGoogleCdn(s,redirect=false){
+  try{const u=new URL(s),h=u.hostname;
+    return u.protocol==="https:"&&!u.username&&!u.password&&!u.port&&(
+      h==="play.googleapis.com"||h==="android.clients.google.com"||h.endsWith(".googleusercontent.com")||
+      (redirect&&(h.endsWith(".gvt1.com")||h==="dl.google.com"||h==="dl-ssl.google.com")));
+  }catch{return false;}
+}
+function publicGoogleFile(f,opts){return opts.transport!=="worker"&&!f.cookies?.length&&trustedGoogleCdn(f.url)?f.url:null;}
 export function secureUrl(s,store){
   const u=new URL(s);
   if(u.protocol!=="https:"||u.username||u.password||u.port)throw new Error("Unsafe download URL");
@@ -79,19 +87,68 @@ export class TransferError extends Error{constructor(message,status=0,retryAfter
 function retryAfter(r){const value=r.headers.get("retry-after");if(!value)return 0;const n=Number(value);return Number.isFinite(n)?Math.min(120,Math.max(0,n)):Math.min(120,Math.max(0,(Date.parse(value)-Date.now())/1000||0))}
 function cleanError(e){return String(e?.message||e).replace(/https?:\/\/[^\s"'<>]+/g,"[URL]").replace(/[\u0000-\u001f\u007f]/g," ").slice(0,400)}
 function apiURL(store,path,params){const url=new URL(path,ORIGINS[store]);for(const[k,v]of Object.entries(params||{}))if(v!=null)url.searchParams.set(k,String(v));return url}
-async function request(store,path,params={},body,fetcher=fetch){
-  const response=await fetcher(apiURL(store,path,params),{method:body===undefined?"GET":"POST",headers:{Accept:"application/json",...(body===undefined?{}:{"Content-Type":"application/json"}),...(store==="rustore"?{ruStoreVerCode:"110802"}:{})},body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(60000)});
+const TRANSPORTS=["auto","direct","worker"];
+const transportError=e=>!e.status||[408,500,502,503,504].includes(e.status);
+async function request(store,path,params={},body,fetcher=fetch,{direct=false,local=null}={}){
+  const url=apiURL(store,path,params);
+  if(direct&&store==="rustore"){url.hostname="backapi.rustore.ru";url.pathname=url.pathname.slice(4);}
+  let response;
+  try{
+    response=await (local?local(url):fetcher(url,{method:body===undefined?"GET":"POST",headers:{Accept:"application/json",...(body===undefined?{}:{"Content-Type":"application/json"}),...(store==="rustore"?{ruStoreVerCode:"110802"}:{})},body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(direct?15000:60000)}));
+  }catch{throw new TransferError("Store API connection failed",502);}
+  let data;
+  try{data=await response.json()}catch{throw new TransferError("Store API invalid JSON (HTTP "+response.status+")",response.ok?502:response.status,retryAfter(response))}
   if(!response.ok){
-    if(store==="appgallery"){
-      const data=await response.json().catch(()=>null);
-      throw new TransferError(`AppGallery ${data?.error?.code||"HTTP "+response.status}: ${data?.error?.message||"API request failed"}`,response.status,retryAfter(response));
-    }
-    await response.body?.cancel();throw new TransferError(`API HTTP ${response.status}`,response.status,retryAfter(response))
+    if(store==="appgallery")throw new TransferError("AppGallery "+(data?.error?.code||"HTTP "+response.status)+": "+(data?.error?.message||"API request failed"),response.status,retryAfter(response));
+    throw new TransferError("RuStore API HTTP "+response.status,response.status,retryAfter(response));
   }
-  const data=await response.json();
-  if(store==="rustore"){if(data.code!=="OK"||data.body==null)throw new TransferError("RuStore API: "+String(data.code||"invalid_response"));return data.body}
-  if(!data.ok)throw new TransferError("AppGallery API: "+String(data.error?.code||"invalid_response"));
+  if(store==="rustore"){
+    if(data?.code!=="OK"||data.body==null)throw new TransferError("RuStore API: "+String(data?.code||"invalid_response"),["NOT_FOUND","APP_NOT_FOUND"].includes(data?.code)?404:422);
+    return data.body;
+  }
+  if(!data?.ok)throw new TransferError("AppGallery API: "+String(data?.error?.code||"invalid_response"),422);
   return data
+}
+const AG_MODULES=["js/family.js","js/common.js","worker/appgallery.js","worker/search-relevance.js","worker/site-worker.js"];
+async function localAppGallery(sources,fetcher){
+  const sourceMap=new Map(sources),urls=new Map();
+  for(const name of AG_MODULES){
+    const original=sourceMap.get(name);
+    if(typeof original!=="string")throw new Error("Local AppGallery runtime is not bundled");
+    let source=original;
+    for(const [dep,url]of urls){
+      const relative=dep.startsWith("js/")?(name.startsWith("js/")?"./"+dep.slice(3):"../"+dep):"./"+dep.split("/").at(-1);
+      source=source.replaceAll('from "'+relative+'"','from "'+url+'"');
+    }
+    source=source.replaceAll("console.info(","console.warn(");
+    urls.set(name,"data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+  }
+  const {createClient}=await import(urls.get("worker/appgallery.js"));
+  const {createWorker}=await import(urls.get("worker/site-worker.js"));
+  return createWorker(null,(region,opts)=>createClient(fetcher,{region,...opts}));
+}
+function makeStoreRequest(store,opts,sources,fetcher){
+  const mode=opts.transport||"auto";
+  if(!TRANSPORTS.includes(mode))throw new Error("Invalid transport");
+  const directAvailable=store==="rustore"||store==="appgallery"&&AG_MODULES.every(p=>sources.some(x=>x[0]===p));
+  const cooldown=new Map();
+  let localPromise;
+  if(mode==="direct"&&!directAvailable)throw new Error("Direct metadata transport is unavailable for this store");
+  return async(path,params,body)=>{
+    const key=(body===undefined?"GET ":"POST ")+path.replace(/(\/overallInfo|\/allAppVersionWhatsNew)\/[^/]+$/,"$1/:id");
+    if(mode!=="worker"&&directAvailable&&(mode==="direct"||!(cooldown.get(key)>Date.now()))){
+      try{
+        const local=store==="appgallery"?async url=>(await (localPromise??=localAppGallery(sources,fetcher))).fetch(new Request(url)):null;
+        const data=await request(store,path,params,body,fetcher,{direct:true,local});
+        cooldown.delete(key);return data;
+      }catch(e){
+        if(mode==="direct"||!transportError(e))throw e;
+        cooldown.set(key,Date.now()+30000);
+        console.warn("  Direct API unavailable; using configured Worker");
+      }
+    }
+    return request(store,path,params,body,fetcher);
+  };
 }
 function ruApp(a){return{packageName:a.packageName,name:a.appName||a.name||a.packageName,appId:a.appId,versionName:nonempty(a.versionName),versionCode:safeInt(a.versionCode),size:safeInt(a.fileSize)}}
 function gpApp(a){return{packageName:a.package,name:a.title||a.package,appId:a.package,versionName:nonempty(a.version),versionCode:safeInt(a.versionCode),size:null}}
@@ -109,7 +166,7 @@ function makePlay(sources,opts,fetcher){
   return{client:ctx.GooglePlayClient,transport:ctx.PlayTransport}
 }
 export function createAdapter(store,opts={},sources=[],fetcher=fetch){
-  const req=(path,params,body)=>request(store,path,params,body,fetcher);
+  const req=store==="google-play"?null:makeStoreRequest(store,opts,sources,fetcher);
   if(store==="rustore"){
     async function details(pkg){return confirmApp(ruApp(await req("/api/applicationData/overallInfo/"+encodeURIComponent(pkg))),pkg)}
     return {details,async search(q){
@@ -119,13 +176,16 @@ export function createAdapter(store,opts={},sources=[],fetcher=fetch){
     },async resolve(pkg){
       const app=await details(pkg);if(!app.appId)throw new TransferError("RuStore returned no appId",422);
       const profile={appId:app.appId,firstInstall:true,mobileServices:["GMS","HMS"],supportedAbis:["arm64-v8a","armeabi-v7a","x86_64","x86"],screenDensity:640,supportedLocales:["ru_RU","en_US"],sdkVersion:35,withoutSplits:false,signatureFingerprint:null};
-      let d;try{d=await req("/api/applicationData/v2/download-link",{},profile)}catch(e){if(e.status===429||e.status>=500)throw e;d=null}
-      let rows=d?.downloadUrls;if(!Array.isArray(rows)||!rows.length){d=await req("/api/applicationData/download-link",{},{appId:app.appId,firstInstall:true});rows=d.downloadUrls}
+      let d;try{d=await req("/api/applicationData/v2/download-link",{},profile)}catch(e){if([401,403,429].includes(e.status)||e.status>=500)throw e;d=null}
+      let rows=d?.downloadUrls;
+      if((!Array.isArray(rows)||!rows.length)&&d?.apkUrl)rows=[{url:d.apkUrl}];
+      if(!Array.isArray(rows)||!rows.length){d=await req("/api/applicationData/download-link",{},{appId:app.appId,firstInstall:true});rows=d.downloadUrls}
       if((!Array.isArray(rows)||!rows.length)&&d.apkUrl)rows=[{url:d.apkUrl}];
       if(!Array.isArray(rows)||!rows.length)throw new TransferError("RuStore returned no APK links",422);
       if(app.versionCode&&safeInt(d.versionCode)&&app.versionCode!==safeInt(d.versionCode))throw new TransferError("RuStore version changed; resolve again",409);
       app.versionCode=safeInt(d.versionCode)||app.versionCode;
-      return normalizedResult(store,app,rows.map((entry,i)=>{const f=typeof entry==="string"?{url:entry}:entry;return normalizedFile(store,`${pkg}${i?"-"+(i+1):""}.apk`,f.url,f.size,f.sha256||f.hash)}))
+      const entries=[...new Map(rows.map(entry=>{const f=typeof entry==="string"?{url:entry}:entry;return [secureUrl(f.url,store),f]})).values()];
+      return normalizedResult(store,app,entries.map((f,i)=>normalizedFile(store,`${pkg}${i?"-"+(i+1):""}.apk`,f.url,f.size,f.sha256||f.hash)))
     }}
   }
   if(store==="appgallery"){
@@ -144,6 +204,7 @@ export function createAdapter(store,opts={},sources=[],fetcher=fetch){
     };
   }
   if(store==="google-play"){
+    if(opts.transport==="direct")throw new Error("Google Play metadata requires the configured authorization transport; use auto for direct CDN where available");
     const {client,transport}=makePlay(sources,opts,fetcher);
     const config=()=>({country:opts.country||"",locale:opts.locale||"ru-RU",density:opts.density||"",signal:AbortSignal.timeout(120000)});
     const arch=opts.arch||"arm64";
@@ -156,7 +217,8 @@ export function createAdapter(store,opts={},sources=[],fetcher=fetch){
         if(app.versionCode&&safeInt(r.delivery.versionCode)&&app.versionCode!==safeInt(r.delivery.versionCode))throw new TransferError("Google Play version mismatch",409);
         app.versionCode=safeInt(r.delivery.versionCode)||app.versionCode;
         const files=[r.delivery.base,...(r.delivery.splits||[])].filter(f=>f?.url).map((f,i)=>{
-          const name=partName(f.name||`${pkg}-${i}.apk`);return normalizedFile(store,name,transport.downloadUrl(f,name),f.size,f.sha256||f.sha1);
+          const name=partName(f.name||`${pkg}-${i}.apk`);const out=normalizedFile(store,name,transport.downloadUrl(f,name),f.size,f.sha256||f.sha1);
+          const directUrl=publicGoogleFile(f,opts);return directUrl?{...out,directUrl}:out;
         });
         for(const [i,f]of (r.delivery.additional||[]).entries()){if(!f.url)continue;const kind=String(f.kind||"asset");const name=`${pkg}-${app.versionCode||"latest"}-${partName(kind)}-${i}.${kind.includes("obb")?"obb":"apk"}`;files.push(normalizedFile(store,name,transport.downloadUrl(f,name),f.size,f.sha256||f.sha1,kind.includes("obb")?"obb":"apk"))}
         return normalizedResult(store,app,files,opts.country||null,ABIS[arch])
@@ -283,9 +345,10 @@ async function valid(p,f){
 }
 async function atomic(p,value){const temp=p+"."+webcrypto.randomUUID()+".tmp";try{await writeFile(temp,value,{mode:0o600,flag:"wx"});await rename(temp,p)}finally{await rm(temp,{force:true})}}
 export function validRange(value,offset){const m=String(value||"").match(/^bytes (\d+)-(\d+)\/(\d+|\*)$/);return Boolean(m&&Number(m[1])===offset&&Number(m[2])>=offset)}
-async function openTransfer(store,url,offset){
+async function openTransfer(store,url,offset,{googleDirect=false}={}){
   for(let i=0;i<6;i++){
-    url=secureUrl(url,store);
+    if(googleDirect){if(store!=="google-play"||!trustedGoogleCdn(url,i>0))throw new TransferError("Untrusted Google CDN redirect",409);}
+    else url=secureUrl(url,store);
     let response;try{response=await fetch(url,{headers:offset?{Range:`bytes=${offset}-`}:{},redirect:"manual",signal:AbortSignal.timeout(1800000)})}catch{throw new TransferError("Download connection failed")}
     if([301,302,303,307,308].includes(response.status)){const loc=response.headers.get("location");await response.body?.cancel();if(!loc)throw new TransferError("Invalid redirect");url=new URL(loc,url).href;continue}
     if(!response.ok||!response.body){await response.body?.cancel();throw new TransferError(`Download HTTP ${response.status}`,response.status,retryAfter(response))}
@@ -300,7 +363,14 @@ async function transfer(result,file,folder){
   let offset=await exists(part)?(await stat(part)).size:0;
   if(file.size&&offset>=file.size){if(await valid(part,file)){await rename(part,p);await atomic(verified,key);await rm(identity,{force:true});return p}await rm(part,{force:true});offset=0}
   console.log("  GET",file.name,offset?`(resume ${offset} bytes)`:"");
-  let response;try{response=await openTransfer(result.store,file.url,offset)}catch(e){if(e.status===416){await rm(part,{force:true});}throw e}
+  let response;
+  try{
+    if(file.directUrl&&result.store==="google-play"){
+      try{response=await openTransfer(result.store,file.directUrl,offset,{googleDirect:true});}
+      catch(e){if(!transportError(e))throw e;console.warn("  Direct CDN unavailable; using configured delivery transport");}
+    }
+    if(!response)response=await openTransfer(result.store,file.url,offset);
+  }catch(e){if(e.status===416){await rm(part,{force:true});}throw e}
   if(offset&&response.status===206){if(!validRange(response.headers.get("content-range"),offset)){await response.body.cancel();await rm(part,{force:true});throw new TransferError("Incorrect Content-Range")}}
   else if(response.status===200)offset=0;
   else if(response.status===206&&!validRange(response.headers.get("content-range"),0)){await response.body.cancel();throw new TransferError("Incorrect initial Content-Range")}
@@ -381,7 +451,7 @@ export async function download(adapter,pkg,root,store,opts={}){
       await rename(primary,final);
       await rm(folder,{recursive:true,force:true});await removeEmpty(workRoot);
       console.log("  SAVED",basename(final));return final;
-    }catch(e){if(attempt===3||[400,401,404,409,422].includes(e.status))throw e;const delay=Math.max(e.retryAfter||0,Math.min(30,(e.status===429?10:2)*2**attempt));console.warn("  RETRY",cleanError(e),"in "+delay+"s");await sleep(delay*1000)}
+    }catch(e){if(attempt===3||[400,401,403,404,409,422].includes(e.status))throw e;const delay=Math.max(e.retryAfter||0,Math.min(30,(e.status===429?10:2)*2**attempt));console.warn("  RETRY",cleanError(e),"in "+delay+"s");await sleep(delay*1000)}
   }
 }
 function help(store){return `APK Downloader / ${store}
@@ -398,6 +468,7 @@ Node.js 22+ only. Windows, macOS, Linux; no external ZIP tools or npm packages.
 --output, -o DIR   Output directory (default: current working directory)
 --failed          Retry packages from failed-<store>.txt (only present for pending/failed work)
 --keep-files      Keep individual APKs and metadata in a .parts folder (opt-in)
+--transport MODE  auto (direct-first), direct (no Worker), worker (forced); Google Play metadata requires its authorization transport
 --arch PROFILE    Google Play: arm64 (default), armv7, x86_64, x86, tv
 --country CC      Google Play: RU, DE, US, GB, IN (default automatic)
 --region SERVER   AppGallery: auto, eu, ru, cn, asia (server, not account country)
@@ -411,8 +482,9 @@ Without packages, read a list from stdin (pipe or paste and EOF).
 resolve returns JSON with temporary delivery URLs; do not share or persist them.
 APK ZIP/size/hash verification is not independent publisher signature verification.`}
 export function parseCli(argv){
-  const {values,positionals}=parseArgs({args:argv,allowPositionals:true,options:{help:{type:"boolean",short:"h"},file:{type:"string",short:"f",multiple:true},output:{type:"string",short:"o",default:"."},failed:{type:"boolean"},"keep-files":{type:"boolean"},arch:{type:"string",default:"arm64"},country:{type:"string",default:""},region:{type:"string",default:"auto"},locale:{type:"string",default:"ru-RU"},density:{type:"string",default:""}}});
+  const {values,positionals}=parseArgs({args:argv,allowPositionals:true,options:{help:{type:"boolean",short:"h"},file:{type:"string",short:"f",multiple:true},output:{type:"string",short:"o",default:"."},failed:{type:"boolean"},"keep-files":{type:"boolean"},transport:{type:"string",default:"auto"},arch:{type:"string",default:"arm64"},country:{type:"string",default:""},region:{type:"string",default:"auto"},locale:{type:"string",default:"ru-RU"},density:{type:"string",default:""}}});
   let command="download",args=[...positionals];if(["download","search","details","resolve"].includes(args[0]))command=args.shift();
+  if(!TRANSPORTS.includes(values.transport))throw new Error("Invalid transport: use auto, direct or worker");
   values.region=values.region.toLowerCase();if(!["auto","eu","ru","cn","asia"].includes(values.region))throw new Error("Invalid AppGallery regional server");
   values.country=values.country.toUpperCase();if(!ARCHES.includes(values.arch)||!["","RU","DE","US","GB","IN"].includes(values.country)||!/^[a-z]{2}(?:-[A-Z]{2})?$/.test(values.locale)||!/^$|^\d{2,4}$/.test(values.density))throw new Error("Invalid device profile");
   return{command,args,values}
