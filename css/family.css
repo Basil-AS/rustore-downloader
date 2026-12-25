@@ -158,4 +158,15 @@ select{appearance:none;-webkit-appearance:none;color:var(--text);background:var(
 .family-raw-info small{font:11px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--muted);overflow-wrap:anywhere}
 .family-raw-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .family-raw-json{margin:0;padding:10px;max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--muted);font:11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.family-progress{margin-top:10px;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);display:grid;gap:7px}
+.family-progress[data-state=done]{border-color:var(--success)}
+.family-progress[data-state=error]{border-color:var(--danger)}
+.family-progress-head{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;font-weight:650;color:var(--text)}
+.family-progress-pct{font:650 12px/1 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--primary)}
+.family-progress[data-state=done] .family-progress-pct{color:var(--success)}
+.family-progress-track{height:8px;border-radius:999px;background:var(--line);overflow:hidden}
+.family-progress-bar{height:100%;width:0;border-radius:999px;background:var(--primary);transition:width .18s ease}
+.family-progress[data-state=done] .family-progress-bar{background:var(--success)}
+.family-progress[data-state=error] .family-progress-bar{background:var(--danger)}
+.family-progress-meta{font:12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--muted);overflow-wrap:anywhere}
 

@@ -110,7 +110,7 @@ async function handleApi(request) {
 
   const incoming = new URL(request.url);
   if(incoming.pathname==="/api/v1/apks-part")return relaySplitPart(request,incoming,cors);
-  if(incoming.pathname==="/api/health"&&request.method==="GET"){const headers=new Headers({"Content-Type":"application/json","Cache-Control":"no-store"});applyCors(headers,cors);return new Response(JSON.stringify({ok:true,store:"rustore",upstreamChecked:false,splitPartFallback:true,transportRevision:"direct-first-v1",resilienceVersion:"2.2.1"}),{headers});}
+  if(incoming.pathname==="/api/health"&&request.method==="GET"){const headers=new Headers({"Content-Type":"application/json","Cache-Control":"no-store"});applyCors(headers,cors);return new Response(JSON.stringify({ok:true,store:"rustore",upstreamChecked:false,splitPartFallback:true,transportRevision:"direct-first-v1",resilienceVersion:"2.3.0"}),{headers});}
   const upstreamPath = incoming.pathname.slice(4) || "/";
   if (!ALLOWED_PATHS.some(pattern => pattern.test(upstreamPath))) {
     return jsonError("Endpoint not allowed", 403, cors);

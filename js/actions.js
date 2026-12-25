@@ -1,5 +1,6 @@
 import {localApksMarkup,bindFilePicker} from "./family-components.js?v=2.1.0";
 import { canonicalDownloadName, formatBytes, normalizeRuText, fuzzyTokenMatch } from "./family.js";
+import { readStreamWithProgress, triggerBlobDownload, createProgressWidget } from "./family-apks.js";
 import { api, PACKAGE_RE, detailsCache, state, dom, $, escapeHtml, formatDate, formatNumber, mergeApp, deduplicateApps } from "./common.js";
 import { setStatus, emptyState, loadingState, showError, cardMarkup, showModal } from "./render.js";
 
@@ -307,20 +308,22 @@ function partFallbackUrl(entry,app,fileName=""){
     if(fileName)u.searchParams.set("name",fileName);
     return u.href;
 }
-async function fetchSplit(entry,app,signal){
+async function fetchSplit(entry,app,signal,onBytes){
     if(!trustedRuStoreCdn(entry.url))throw new Error("Неподтверждённый CDN; используйте CLI");
     const size=Number(entry.size),deadline=()=>AbortSignal.any([signal,AbortSignal.timeout(600000)]);
-    const read=async(url)=>readApkResponse(await fetch(url,{signal:deadline(),credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer"}),size,signal);
-    try{return await read(entry.url)}
+    const read=async(url)=>readStreamWithProgress(await fetch(url,{signal:deadline(),credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer"}),{expectedSize:size,signal,onProgress:loaded=>onBytes?.(loaded)});
+    try{return {blob:await read(entry.url),via:"Прямой CDN"}}
     catch(e){
         signal.throwIfAborted();
         if(api.getTransportMode()==="direct-only"||e.status&&e.status<500||!(e instanceof TypeError)&&!e.status&&e.name!=="TimeoutError")throw e;
         if(!entry.hash&&!entry.sha256)throw new Error("CDN не разрешает чтение; используйте CLI или локальную сборку");
-        return await read(partFallbackUrl(entry,app));
+        onBytes?.(0);
+        return {blob:await read(partFallbackUrl(entry,app)),via:"Резервный Worker"};
     }
 }
-function bindBundle(content,app,entries,controller){
+function bindBundle(content,app,entries,controller,finalName){
     const button=content.querySelector("[data-bundle]"),cancel=content.querySelector("[data-cancel-bundle]"),status=content.querySelector("[data-bundle-status]");
+    const widget=createProgressWidget(content.querySelector(".bundle-actions")?.parentElement||content);
     let running=null;
     const build=async(local)=>{
         if(running)return;
@@ -328,18 +331,40 @@ function bindBundle(content,app,entries,controller){
         const signal=AbortSignal.any([controller.signal,task.signal]);
         try{
             const sizes=entries.map(e=>Number(e.size));
-            if(!local&&(!sizes.every(n=>Number.isSafeInteger(n)&&n>0)||sizes.reduce((s,n)=>s+n,0)>MAX_APKS_BYTES))throw new Error("Набор слишком большой или размер не подтверждён. Используйте CLI.");
+            const totalBytes=sizes.reduce((s,n)=>s+(Number.isFinite(n)&&n>0?n:0),0);
+            if(!local&&(!sizes.every(n=>Number.isSafeInteger(n)&&n>0)||totalBytes>MAX_APKS_BYTES))throw new Error("Набор слишком большой или размер не подтверждён. Используйте CLI.");
             let blobs=local;
             if(!blobs){
-                blobs=Array(entries.length);let next=0,done=0;
-                status.textContent="Скачиваем APK…";
-                await Promise.all(Array.from({length:Math.min(2,entries.length)},async()=>{while(next<entries.length){signal.throwIfAborted();const i=next++;blobs[i]=await fetchSplit(entries[i],app,signal);status.textContent="Загружено: "+(++done)+"/"+entries.length}}));
+                blobs=Array(entries.length);
+                const loadedPerPart=new Array(entries.length).fill(0);
+                let next=0,done=0,lastVia="";
+                widget.start(`Загрузка ${entries.length} APK для сборки APKS…`);
+                status.textContent="Скачиваем части APK в браузер…";
+                await Promise.all(Array.from({length:Math.min(2,entries.length)},async()=>{
+                    while(next<entries.length){
+                        signal.throwIfAborted();
+                        const i=next++;
+                        const res=await fetchSplit(entries[i],app,signal,loaded=>{
+                            loadedPerPart[i]=loaded;
+                            widget.update({label:`Загрузка частей: ${done}/${entries.length}`,loaded:loadedPerPart.reduce((a,b)=>a+b,0),total:totalBytes,detail:lastVia});
+                        });
+                        blobs[i]=res.blob;lastVia=res.via;done++;
+                        widget.update({label:`Загружено частей: ${done}/${entries.length}`,loaded:loadedPerPart.reduce((a,b)=>a+b,0),total:totalBytes,detail:lastVia});
+                    }
+                }));
             }
             if(blobs.length!==entries.length)throw new Error("Выберите все APK из одного набора");
+            widget.update({label:"Проверка AndroidManifest.xml и упаковка APKS…",percent:95});
             status.textContent="Проверяем package, version и splits…";
-            const bundle=await buildApks(blobs,app,{expectedSizes:sizes,signal,onProgress:(i,n)=>status.textContent="Сборка APKS: "+i+"/"+n});
-            signal.throwIfAborted();saveBundle(bundle,app);status.textContent="APKS собран. Подпись издателя браузером не проверяется.";
-        }catch(e){status.textContent=signal.aborted?"Загрузка отменена":e.message+". Можно скачать отдельные APK и собрать их локально или использовать download_rustore.mjs."}
+            const bundle=await buildApks(blobs,app,{expectedSizes:sizes,signal,onProgress:(i,n)=>widget.update({label:`Упаковка APKS: ${i}/${n}`,percent:95+Math.round((i/n)*5)})});
+            signal.throwIfAborted();saveBundle(bundle,app);
+            widget.done("APKS собран прямо в браузере",finalName);
+            status.textContent="APKS собран. Подпись издателя браузером не проверяется.";
+        }catch(e){
+            const msg=signal.aborted?"Загрузка отменена":e.message;
+            widget.fail(signal.aborted?"Отменено":"Не удалось собрать APKS",msg);
+            status.textContent=signal.aborted?"Загрузка отменена":e.message+". Можно скачать отдельные APK и собрать их локально или использовать download_rustore.mjs.";
+        }
         finally{task.abort();running=null;button.disabled=false;cancel.hidden=true}
     };
     button.addEventListener("click",()=>void build(null));cancel.addEventListener("click",()=>running?.abort());
@@ -380,7 +405,7 @@ export async function downloadApp(packageName) {
         if(entries.length>1){
             const controls=document.createElement("div");
             controls.innerHTML='<div class="bundle-actions"><button class="button primary" type="button" data-bundle>Скачать APKS</button><button class="button ghost" type="button" data-cancel-bundle hidden>Отмена</button></div><p class="modal-note" role="status" data-bundle-status>Сборка на устройстве. Проверяются версия, package name и splits.</p>'+localApksMarkup();
-            content.append(controls);bindBundle(content,app,entries,controller);
+            content.append(controls);bindBundle(content,app,entries,controller,finalName);
         } else {
             const single=entries[0];
             const canRelay=api.getTransportMode()!=="direct-only"&&trustedRuStoreCdn(single.url)&&Number.isSafeInteger(Number(single.size))&&Number(single.size)>0&&(single.hash||single.sha256);
