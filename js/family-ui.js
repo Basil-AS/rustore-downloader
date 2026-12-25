@@ -47,7 +47,7 @@ export function initFamily(){
   if(!["auto","light","dark"].includes(pref))pref="auto";apply();theme.addEventListener("click",()=>{pref=root.dataset.theme==="dark"?"light":"dark";try{localStorage.setItem("apk-family-theme",pref)}catch{}apply()});media.addEventListener("change",apply);
   const d=dialog(config),trigger=document.querySelector("#familyToolsButton");trigger.addEventListener("click",()=>d.showModal());d.addEventListener("close",()=>trigger.focus());
   const footer=document.querySelector(".site-footer p");
-  if(footer&&!footer.querySelector(".family-version-badge")){
+  if(footer&&!footer.querySelector(".family-version-badge,.footer-version")){
     const badge=make("span",`v${FAMILY_VERSION}`,"family-version-badge");
     badge.title=`APK Downloader Family v${FAMILY_VERSION}`;
     footer.append(" ",badge);

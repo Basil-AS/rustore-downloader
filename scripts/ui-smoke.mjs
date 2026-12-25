@@ -130,7 +130,7 @@ try{
   if(store==="google-play")await page.locator("#resolveButton").waitFor({state:"visible"});
   if(store==="appgallery")await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).waitFor();
   if(store==="rustore"){
-    await page.locator(".app-card [data-action=download]").first().click();await page.locator("#downloadModal.show .download-list a").waitFor({timeout:15000});
+    await page.locator(".app-card [data-action=download]").first().click();await page.locator("#downloadModal.show .download-list a").first().waitFor({timeout:15000});
     assert.match(await page.locator("#downloadModal .download-list a").first().getAttribute("href"),/^https:\/\/cdn\.rustore\.ru/);
     const pending=page.waitForEvent("download");await page.locator("#downloadModal .download-list a").first().click();const dl=await pending;assert.match(dl.suggestedFilename(),/\.apk$/);assert.deepEqual(await readFile(await dl.path()),apk);
     await page.keyboard.press("Escape");

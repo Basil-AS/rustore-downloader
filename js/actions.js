@@ -394,7 +394,7 @@ export async function downloadApp(packageName) {
         const summary=document.createElement("div");summary.className="download-summary";
         const title=document.createElement("strong");title.textContent=app.appName;summary.append(title);
         const desc=document.createElement("p");desc.textContent="Версия "+(app.versionName||app.versionCode||"—")+" · Файл: "+finalName+" · APK: "+entries.length;
-        const list=document.createElement("div");list.className="download-list";
+        const list=document.createElement("div");list.className="download-list-raw download-list";
         for(const [index,entry]of entries.entries()){
             const link=document.createElement("a");link.href=entry.url;link.rel="noopener noreferrer";link.download=entries.length===1?finalName:downloadName(entry,index,app);
             const label=document.createElement("span");label.textContent=entries.length===1?"Прямой CDN (сырой APK)":"Файл "+(index+1)+(entry.size?" ("+formatBytes(entry.size)+")":"");
@@ -408,11 +408,13 @@ export async function downloadApp(packageName) {
         } else {
             const single=entries[0];
             const canRelay=api.getTransportMode()!=="direct-only"&&trustedRuStoreCdn(single.url)&&Number.isSafeInteger(Number(single.size))&&Number(single.size)>0&&(single.hash||single.sha256);
-            const primaryWrap=document.createElement("div");primaryWrap.className="bundle-actions";
-            const primaryLink=document.createElement("a");primaryLink.className="button primary";primaryLink.rel="noopener noreferrer";
+            const primaryWrap=document.createElement("div");primaryWrap.className="download-list";
+            const primaryLink=document.createElement("a");primaryLink.rel="noopener noreferrer";
             primaryLink.href=canRelay?partFallbackUrl(single,app,finalName):single.url;
             primaryLink.download=finalName;
-            primaryLink.textContent=`Скачать APK${single.size?" ("+formatBytes(single.size)+")":""}`;
+            const pLabel=document.createElement("span");pLabel.textContent=`Скачать APK${single.size?" ("+formatBytes(single.size)+")":""}`;
+            const pName=document.createElement("small");pName.textContent=finalName;
+            primaryLink.append(pLabel,pName);
             primaryWrap.append(primaryLink);
             content.append(primaryWrap);
         }

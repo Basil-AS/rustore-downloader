@@ -43,10 +43,9 @@ try{
   }
   if(store==="rustore"){
     await page.locator('.app-card[data-package="'+pkg+'"] [data-action="download"]').click();
-    const links=page.locator("#downloadModal .download-list a");
-    await links.first().waitFor();
-    const count=await links.count();assert.ok(count>0);
-    for(let i=0;i<count;i++)await save(links.nth(i));
+    const action=page.locator("#downloadModal [data-bundle], #downloadModal > .modal-content > .download-list a, #downloadModal #downloadContent > .download-list a").first();
+    await action.waitFor({state:"visible"});
+    await save(action);
   }else if(store==="appgallery"){
     await page.locator("#appCard").getByRole("button",{name:"Получить APK"}).click();
     await save(page.locator("#delivery").getByRole("link",{name:"Скачать APK"}));
