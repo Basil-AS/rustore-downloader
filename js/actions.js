@@ -384,13 +384,35 @@ export async function downloadApp(packageName) {
         } else {
             const single=entries[0];
             const canRelay=api.getTransportMode()!=="direct-only"&&trustedRuStoreCdn(single.url)&&Number.isSafeInteger(Number(single.size))&&Number(single.size)>0&&(single.hash||single.sha256);
+            const fallbackHref=canRelay?partFallbackUrl(single,app,finalName):single.url;
             const primaryWrap=document.createElement("div");primaryWrap.className="bundle-actions";
-            const primaryLink=document.createElement("a");primaryLink.className="button primary";primaryLink.rel="noopener noreferrer";
-            primaryLink.href=canRelay?partFallbackUrl(single,app,finalName):single.url;
-            primaryLink.download=finalName;
-            primaryLink.textContent=`Скачать APK${single.size?" ("+formatBytes(single.size)+")":""}`;
-            primaryWrap.append(primaryLink);
-            content.append(primaryWrap);
+            const primaryBtn=document.createElement("button");primaryBtn.className="button primary";primaryBtn.type="button";
+            primaryBtn.textContent=`Скачать APK${single.size?" ("+formatBytes(single.size)+")":""}`;
+            const singleStatus=document.createElement("p");singleStatus.className="modal-note";singleStatus.setAttribute("role","status");
+            singleStatus.textContent="Сначала пробуем напрямую в браузере (без нагрузки на Worker), при CORS — резервный поток с точным именем.";
+            primaryBtn.addEventListener("click",async()=>{
+                primaryBtn.disabled=true;
+                singleStatus.textContent="Проверяем прямой доступ CDN в браузере…";
+                try{
+                    const directAllowed=api.getTransportMode()!=="worker"&&trustedRuStoreCdn(single.url)&&(!single.size||Number(single.size)<=MAX_APKS_BYTES);
+                    if(directAllowed){
+                        const resp=await fetch(single.url,{credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(600000)])});
+                        if(resp.ok){
+                            const blob=await resp.blob();
+                            const href=URL.createObjectURL(blob),a=document.createElement("a");
+                            a.href=href;a.download=finalName;document.body.append(a);a.click();a.remove();
+                            setTimeout(()=>URL.revokeObjectURL(href),60000);
+                            singleStatus.textContent="Скачано напрямую в браузере: "+finalName;
+                            return;
+                        }
+                    }
+                }catch(e){if(controller.signal.aborted)return;}
+                finally{primaryBtn.disabled=false;}
+                singleStatus.textContent=canRelay?"CDN закрыт по CORS — запускаем загрузку с точным именем через резервный Worker…":"Запускаем прямую загрузку с CDN RuStore…";
+                const a=document.createElement("a");a.href=fallbackHref;a.rel="noopener noreferrer";a.download=finalName;document.body.append(a);a.click();a.remove();
+            });
+            primaryWrap.append(primaryBtn);
+            content.append(primaryWrap,singleStatus);
         }
         const rawDetails=document.createElement("details");rawDetails.className="family-disclosure family-raw-menu";
         const rawSummary=document.createElement("summary");rawSummary.textContent=entries.length>1?`Сырые ссылки и данные магазина (${entries.length} APK)`:"Сырые ссылки и данные магазина";

@@ -1,6 +1,6 @@
 // Shared by RuStore, Google Play and AppGallery. Keep this file byte-identical.
 export const TRANSPORT_MODES = Object.freeze(["auto", "direct", "worker", "fallback"]);
-export const RESILIENCE_VERSION = "2.2.0";
+export const RESILIENCE_VERSION = "2.2.1";
 
 const BASE_COOLDOWN_MS = 15000;
 const MAX_COOLDOWN_MS = 60000;
