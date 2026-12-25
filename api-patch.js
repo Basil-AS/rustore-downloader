@@ -82,12 +82,59 @@
         return `/api${target.pathname}${target.search}`;
     }
 
+    const workerCooldown = new Map();
+    const RETRYABLE_WORKER_HTTP = new Set([408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526]);
+    let memoryFallbacks = null;
+
+    function normalizeOrigin(value) {
+        const raw = String(value || "").trim();
+        if (!raw) return null;
+        try {
+            const u = new URL(raw);
+            const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
+            if ((u.protocol !== "https:" && !(u.protocol === "http:" && local)) || u.username || u.password) return null;
+            return u.origin;
+        } catch { return null; }
+    }
+    function parseOriginList(value) {
+        const items = Array.isArray(value) ? value : String(value || "").split(/[\s,;]+/);
+        const out = [];
+        for (const item of items) {
+            const origin = normalizeOrigin(item);
+            if (origin && !out.includes(origin)) out.push(origin);
+        }
+        return out;
+    }
+    function getFallbackOrigins() {
+        const list = [];
+        if (memoryFallbacks) list.push(...memoryFallbacks);
+        else list.push(...parseOriginList(getStoredValue("apk-family:rustore:fallbacks")));
+        try {
+            const param = new URLSearchParams(window.location?.search || "").get("worker");
+            if (param) list.unshift(...parseOriginList(param));
+        } catch {}
+        if (Array.isArray(window.RUSTORE_FALLBACK_WORKERS)) list.push(...parseOriginList(window.RUSTORE_FALLBACK_WORKERS));
+        return parseOriginList(list);
+    }
+    function setFallbackOrigins(value) {
+        const parsed = parseOriginList(value);
+        memoryFallbacks = parsed;
+        try {
+            if (parsed.length) localStorage.setItem("apk-family:rustore:fallbacks", parsed.join("\n"));
+            else localStorage.removeItem("apk-family:rustore:fallbacks");
+        } catch {}
+        workerCooldown.clear();
+        return parsed;
+    }
+
     function transportPreference() {
-        const mode=getStoredValue("rustore:transport");
-        return ["direct","worker"].includes(mode)?mode:"auto";
+        const mode=getStoredValue("rustore:transport")||getStoredValue("apk-family:rustore:mode");
+        return ["direct","worker","fallback"].includes(mode)?mode:"auto";
     }
     function getTransportMode() {
-        if(transportPreference()!=="worker")return transportPreference()==="direct"?"direct-only":"direct-first";
+        const pref = transportPreference();
+        if(pref!=="worker"&&pref!=="fallback")return pref==="direct"?"direct-only":"direct-first";
+        if(pref==="fallback"&&getFallbackOrigins().length)return "fallback-worker";
         const platform = sameOriginPlatform();
         if (platform) return platform;
         if (isGitHubPages()) return "github-pages-via-cloudflare";
@@ -104,11 +151,29 @@
         // exact metadata path may have different CORS behavior from search.
         const group=method+" "+target.pathname.replace(/(\/(?:overallInfo|allAppVersionWhatsNew))\/[^/]+$/,"$1/:id");
         const candidates = [];
-        if(preference!=="worker"&&(preference==="direct"||!(directCooldown.get(group)>Date.now())))
+        if(preference!=="worker"&&preference!=="fallback"&&(preference==="direct"||!(directCooldown.get(group)>Date.now())))
             candidates.push({name:"direct",url:target.href,forwardVersionHeader:true,group});
         if(preference==="direct")return candidates;
-        if (canUseSameOriginProxy()) candidates.push({ name: "same-origin-api", url: apiPathFromTarget(targetUrl), forwardVersionHeader: true });
-        if (isGitHubPages()) candidates.push({ name: "github-pages-cloudflare-api", url: `${CLOUDFLARE_WORKER_ORIGIN}${apiPathFromTarget(targetUrl)}`, forwardVersionHeader: true });
+        const apiPath = apiPathFromTarget(targetUrl);
+        const workerList = [];
+        const fallbacks = getFallbackOrigins();
+        if (preference === "fallback") {
+            for (const origin of fallbacks) workerList.push({ name: `fallback-worker:${origin}`, origin, url: `${origin}${apiPath}`, forwardVersionHeader: true });
+        }
+        if (canUseSameOriginProxy()) workerList.push({ name: "same-origin-api", origin: "same-origin", url: apiPath, forwardVersionHeader: true });
+        if (isGitHubPages() || currentHostname() === "localhost" || currentHostname() === "127.0.0.1") {
+            workerList.push({ name: "github-pages-cloudflare-api", origin: CLOUDFLARE_WORKER_ORIGIN, url: `${CLOUDFLARE_WORKER_ORIGIN}${apiPath}`, forwardVersionHeader: true });
+        }
+        if (preference !== "fallback") {
+            for (const origin of fallbacks) {
+                if (!workerList.some(item => item.origin === origin)) {
+                    workerList.push({ name: `fallback-worker:${origin}`, origin, url: `${origin}${apiPath}`, forwardVersionHeader: true });
+                }
+            }
+        }
+        const healthyWorkers = workerList.filter(item => !(workerCooldown.get(item.origin) > Date.now()));
+        const coolingWorkers = workerList.filter(item => workerCooldown.get(item.origin) > Date.now());
+        candidates.push(...healthyWorkers, ...coolingWorkers);
 
         const custom = customProxyTemplate();
         if (custom) candidates.push({ name: "custom-worker", url: customProxyUrl(custom, targetUrl), forwardVersionHeader: false });
@@ -149,11 +214,12 @@
                     referrerPolicy: "no-referrer",
                     credentials: "omit"
                 });
-                if ([408, 502, 503, 504].includes(response.status)) {
+                if (RETRYABLE_WORKER_HTTP.has(response.status)) {
                     void response.body?.cancel().catch(() => {});
                     lastError = new Error(`${candidate.name}: HTTP ${response.status}`);
                     lastError.status=response.status;
                     if(candidate.group)directCooldown.set(candidate.group,Date.now()+DIRECT_COOLDOWN_MS);
+                    if(candidate.origin)workerCooldown.set(candidate.origin,Date.now()+DIRECT_COOLDOWN_MS);
                     continue;
                 }
                 // Respect authorization, not-found and rate-limit responses.
@@ -176,10 +242,12 @@
                 safeInit.signal?.throwIfAborted();
                 lastTransport=candidate.name;
                 if(candidate.group)directCooldown.delete(candidate.group);
+                if(candidate.origin)workerCooldown.delete(candidate.origin);
                 return {response,data};
             } catch (error) {
                 if (safeInit.signal?.aborted || (error.status&&error.status<500&&error.status!==408)) throw error;
                 if(candidate.group)directCooldown.set(candidate.group,Date.now()+DIRECT_COOLDOWN_MS);
+                if(candidate.origin)workerCooldown.set(candidate.origin,Date.now()+DIRECT_COOLDOWN_MS);
                 lastError = timeoutController.signal.aborted
                     ? new Error(`${candidate.name}: превышено время ожидания`)
                     : error;
@@ -248,16 +316,54 @@
         } finally { clearTimeout(timeout); }
     }
 
+    async function probeOrigins() {
+        const origins = parseOriginList([
+            ...(canUseSameOriginProxy() && window.location?.origin ? [window.location.origin] : []),
+            CLOUDFLARE_WORKER_ORIGIN,
+            ...getFallbackOrigins()
+        ]);
+        return Promise.all(origins.map(async origin => {
+            const started = Date.now();
+            try {
+                const r = await fetch(`${origin}/api/health`, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+                const latencyMs = Date.now() - started;
+                let d = null; try { d = await r.json(); } catch {}
+                const ok = Boolean(r.ok && d?.ok === true);
+                if (ok) workerCooldown.delete(origin);
+                else if (RETRYABLE_WORKER_HTTP.has(r.status)) workerCooldown.set(origin, Date.now() + DIRECT_COOLDOWN_MS);
+                return { origin, ok, status: r.status, latencyMs, data: d };
+            } catch (error) {
+                workerCooldown.set(origin, Date.now() + DIRECT_COOLDOWN_MS);
+                return { origin, ok: false, status: 0, latencyMs: Date.now() - started, error: error?.message || String(error) };
+            }
+        }));
+    }
+
     const api = {
         getVersionCode,
         getTransportMode,
         getLastTransport:()=>lastTransport,
+        getFallbackOrigins,
+        setFallbackOrigins,
+        probeOrigins,
         setTransportPreference(value){
-            if(!["auto","direct","worker"].includes(value))throw new Error("Unknown transport");
-            localStorage.setItem("rustore:transport",value);
-            directCooldown.clear();lastTransport=null;
+            if(!["auto","direct","worker","fallback"].includes(value))throw new Error("Unknown transport");
+            try { localStorage.setItem("rustore:transport",value); localStorage.setItem("apk-family:rustore:mode",value); } catch {}
+            directCooldown.clear();workerCooldown.clear();lastTransport=null;
         },
-        async health(){try{const url=canUseSameOriginProxy()?"/api/health":CLOUDFLARE_WORKER_ORIGIN+"/api/health";const r=await fetch(url,{cache:"no-store",signal:AbortSignal.timeout(8000)});const d=await r.json();return {ok:r.ok&&d.ok===true};}catch{return {ok:false};}},
+        async health(){
+            const targets = canUseSameOriginProxy()
+                ? ["/api/health", ...getFallbackOrigins().map(o => `${o}/api/health`)]
+                : [`${CLOUDFLARE_WORKER_ORIGIN}/api/health`, ...getFallbackOrigins().map(o => `${o}/api/health`)];
+            for (const url of targets) {
+                try {
+                    const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+                    const d = await r.json();
+                    if (r.ok && d.ok === true) return { ok: true, activeUrl: url };
+                } catch {}
+            }
+            return { ok: false };
+        },
         isConfigured: () => getTransportMode() !== "unconfigured",
         search(query, pageNumber = 0, pageSize = 12, signal) {
             const params = new URLSearchParams({ pageNumber: String(pageNumber), pageSize: String(pageSize), query });
@@ -295,5 +401,13 @@
         }
     };
 
+    window.ApkFamilyTransport = Object.freeze({
+        getMode: transportPreference,
+        setMode: value => api.setTransportPreference(value),
+        getFallbacks: getFallbackOrigins,
+        setFallbacks: setFallbackOrigins,
+        probeOrigins,
+        reset: () => { directCooldown.clear(); workerCooldown.clear(); lastTransport = null; }
+    });
     window.RuStoreApi = Object.freeze(api);
 })();

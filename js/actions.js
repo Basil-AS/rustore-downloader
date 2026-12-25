@@ -1,4 +1,5 @@
 import {localApksMarkup,bindFilePicker} from "./family-components.js?v=2.1.0";
+import { canonicalDownloadName, formatBytes } from "./family.js";
 import { api, PACKAGE_RE, detailsCache, state, dom, $, escapeHtml, formatDate, formatNumber, mergeApp, deduplicateApps } from "./common.js";
 import { setStatus, emptyState, loadingState, showError, cardMarkup, showModal } from "./render.js";
 
@@ -296,7 +297,7 @@ function downloadEntries(response) {
 
 function saveBundle(blob,app){
     const href=URL.createObjectURL(blob),link=document.createElement("a");
-    link.href=href;link.download=safeFileName(app.packageName+"-"+(app.versionName||app.versionCode)+"-rustore.apks");
+    link.href=href;link.download=canonicalDownloadName({packageName:app.packageName,versionName:app.versionName,versionCode:app.versionCode,store:"rustore",ext:"apks"});
     document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(href),60000);
 }
 function partFallbackUrl(entry,app){
@@ -363,23 +364,37 @@ export async function downloadApp(packageName) {
         if(version&&app.versionCode&&Number(app.versionCode)!==version)throw new Error("Версия изменилась, повторите запрос");
         if(version)app.versionCode=version;
         controller.signal.throwIfAborted();
+        const finalExt=entries.length>1?"apks":"apk";
+        const finalName=canonicalDownloadName({packageName:app.packageName,versionName:app.versionName,versionCode:app.versionCode,store:"rustore",ext:finalExt});
         const summary=document.createElement("div");summary.className="download-summary";
         const title=document.createElement("strong");title.textContent=app.appName;summary.append(title);
-        const desc=document.createElement("p");desc.textContent="Версия "+(app.versionName||app.versionCode||"—")+" · APK: "+entries.length;
+        const desc=document.createElement("p");desc.textContent="Версия "+(app.versionName||app.versionCode||"—")+" · Файл: "+finalName+" · APK: "+entries.length;
         const list=document.createElement("div");list.className="download-list";
         for(const [index,entry]of entries.entries()){
-            const link=document.createElement("a");link.href=entry.url;link.rel="noopener noreferrer";link.download=downloadName(entry,index,app);
-            const label=document.createElement("span");label.textContent=entries.length===1?"Скачать APK":"Скачать файл "+(index+1);
-            const name=document.createElement("small");name.textContent=downloadName(entry,index,app);link.append(label,name);list.append(link);
+            const link=document.createElement("a");link.href=entry.url;link.rel="noopener noreferrer";link.download=entries.length===1?finalName:downloadName(entry,index,app);
+            const label=document.createElement("span");label.textContent=entries.length===1?"Скачать APK":"Файл "+(index+1)+(entry.size?" ("+formatBytes(entry.size)+")":"");
+            const name=document.createElement("small");name.textContent=entries.length===1?finalName:downloadName(entry,index,app);link.append(label,name);list.append(link);
         }
         content.replaceChildren(summary,desc);
         if(entries.length>1){
             const controls=document.createElement("div");
             controls.innerHTML='<div class="bundle-actions"><button class="button primary" type="button" data-bundle>Скачать APKS</button><button class="button ghost" type="button" data-cancel-bundle hidden>Отмена</button></div><p class="modal-note" role="status" data-bundle-status>Сборка на устройстве. Проверяются версия, package name и splits.</p>'+localApksMarkup();
             content.append(controls);bindBundle(content,app,entries,controller);
+        } else {
+            content.append(list);
         }
+        const rawDetails=document.createElement("details");rawDetails.className="family-disclosure family-raw-menu";
+        const rawSummary=document.createElement("summary");rawSummary.textContent=entries.length>1?`Сырые ссылки и данные магазина (${entries.length} APK)`:"Сырые ссылки и данные магазина";
+        const rawBody=document.createElement("div");rawBody.className="family-raw-body";
+        if(entries.length>1)rawBody.append(list);
+        const storeUrl=`https://www.rustore.ru/catalog/app/${encodeURIComponent(app.packageName)}`;
+        const storeRow=document.createElement("div");storeRow.className="family-raw-row";
+        storeRow.innerHTML=`<div class="family-raw-info"><strong>Страница в RuStore</strong><small>${escapeHtml(storeUrl)}</small></div><div class="family-raw-actions"><a class="button ghost small" href="${escapeHtml(storeUrl)}" target="_blank" rel="noopener noreferrer">Открыть магазин ↗</a></div>`;
+        const metaJson=document.createElement("pre");metaJson.className="family-raw-json";
+        metaJson.textContent=JSON.stringify({store:"rustore",finalFile:finalName,packageName:app.packageName,appId:app.appId,versionName:app.versionName||null,versionCode:app.versionCode||null,files:entries.map(e=>({url:e.url,size:e.size||null,hash:e.hash||e.sha256||null}))},null,2);
+        rawBody.append(storeRow,metaJson);rawDetails.append(rawSummary,rawBody);
         const note=document.createElement("p");note.className="modal-note";note.textContent="Отдельные APK скачиваются напрямую с CDN RuStore. Ссылки временные.";
-        content.append(list,note);
+        content.append(rawDetails,note);
     } catch (error) { if(!controller.signal.aborted)content.innerHTML = '<p class="modal-error">'+escapeHtml(error.message)+'</p>'; }
 }
 

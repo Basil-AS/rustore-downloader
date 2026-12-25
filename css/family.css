@@ -141,3 +141,21 @@ select{appearance:none;-webkit-appearance:none;color:var(--text);background:var(
   .search-profile select,.region-control select{width:100%}
   .bundle-actions>.button{flex:1}
 }
+
+/* v2.2.0 subtle footer version badge, Transport panel, and Raw Links disclosure menu */
+.family-version-badge{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:5px;border:1px solid color-mix(in srgb,var(--line) 75%,transparent);background:var(--surface-soft);color:var(--muted);font:500 11px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.02em;opacity:.62;vertical-align:middle;transition:opacity .15s,color .15s,border-color .15s}
+.family-version-badge:hover{opacity:1;color:var(--text);border-color:var(--primary)}
+.family-transport-select{width:100%;max-width:420px;min-height:40px;font-size:13px;font-weight:600}
+.family-transport-textarea{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);color:var(--text);font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;resize:vertical}
+.family-transport-textarea:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--primary) 15%,transparent)}
+.family-probe-log{margin:12px 0 0;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);color:var(--text);font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.family-raw-menu{margin-top:12px}
+.family-raw-body{padding:12px;display:grid;gap:10px}
+.family-raw-list{display:grid;gap:8px}
+.family-raw-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+.family-raw-info{min-width:0;flex:1 1 200px;display:grid;gap:2px}
+.family-raw-info strong{font-size:13px;color:var(--text);overflow-wrap:anywhere}
+.family-raw-info small{font:11px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--muted);overflow-wrap:anywhere}
+.family-raw-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.family-raw-json{margin:0;padding:10px;max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--muted);font:11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+

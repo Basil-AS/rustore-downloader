@@ -86,11 +86,22 @@ export function fileIdentity(store,app,file){return sha(JSON.stringify([store,ap
 export class TransferError extends Error{constructor(message,status=0,retryAfter=0){super(message);this.status=status;this.retryAfter=retryAfter}}
 function retryAfter(r){const value=r.headers.get("retry-after");if(!value)return 0;const n=Number(value);return Number.isFinite(n)?Math.min(120,Math.max(0,n)):Math.min(120,Math.max(0,(Date.parse(value)-Date.now())/1000||0))}
 function cleanError(e){return String(e?.message||e).replace(/https?:\/\/[^\s"'<>]+/g,"[URL]").replace(/[\u0000-\u001f\u007f]/g," ").slice(0,400)}
-function apiURL(store,path,params){const url=new URL(path,ORIGINS[store]);for(const[k,v]of Object.entries(params||{}))if(v!=null)url.searchParams.set(k,String(v));return url}
-const TRANSPORTS=["auto","direct","worker"];
-const transportError=e=>!e.status||[408,500,502,503,504].includes(e.status);
-async function request(store,path,params={},body,fetcher=fetch,{direct=false,local=null}={}){
-  const url=apiURL(store,path,params);
+function apiURL(store,path,params,origin=ORIGINS[store]){const url=new URL(path,origin);for(const[k,v]of Object.entries(params||{}))if(v!=null)url.searchParams.set(k,String(v));return url}
+const TRANSPORTS=["auto","direct","worker","fallback"];
+const transportError=e=>!e.status||[408,500,502,503,504,520,521,522,523,524,525,526].includes(e.status);
+function normalizeWorkerOrigin(value){
+  const raw=String(value||"").trim();if(!raw)return null;
+  try{const u=new URL(raw);const local=u.hostname==="localhost"||u.hostname==="127.0.0.1";if((u.protocol!=="https:"&&!(u.protocol==="http:"&&local))||u.username||u.password)return null;return u.origin}catch{return null}
+}
+export function workerOriginsFor(store,opts={}){
+  const primary=normalizeWorkerOrigin(opts.worker)||ORIGINS[store];
+  const envList=String(process.env.APK_FAMILY_FALLBACK_WORKERS||"").split(/[\s,;]+/);
+  const cliList=(Array.isArray(opts["fallback-worker"])?opts["fallback-worker"]:[opts["fallback-worker"]]).flatMap(v=>String(v||"").split(/[\s,;]+/));
+  const fallbacks=[...new Set([...cliList,...envList].map(normalizeWorkerOrigin).filter(Boolean))].filter(o=>o!==primary);
+  return opts.transport==="fallback"?[...fallbacks,primary]:[primary,...fallbacks];
+}
+async function request(store,path,params={},body,fetcher=fetch,{direct=false,local=null,origin=ORIGINS[store]}={}){
+  const url=apiURL(store,path,params,origin);
   if(direct&&store==="rustore"){url.hostname="backapi.rustore.ru";url.pathname=url.pathname.slice(4);}
   let response;
   try{
@@ -132,11 +143,13 @@ function makeStoreRequest(store,opts,sources,fetcher){
   if(!TRANSPORTS.includes(mode))throw new Error("Invalid transport");
   const directAvailable=store==="rustore"||store==="appgallery"&&AG_MODULES.every(p=>sources.some(x=>x[0]===p));
   const cooldown=new Map();
+  const originCooldown=new Map();
+  const origins=workerOriginsFor(store,opts);
   let localPromise;
   if(mode==="direct"&&!directAvailable)throw new Error("Direct metadata transport is unavailable for this store");
   return async(path,params,body)=>{
     const key=(body===undefined?"GET ":"POST ")+path.replace(/(\/overallInfo|\/allAppVersionWhatsNew)\/[^/]+$/,"$1/:id");
-    if(mode!=="worker"&&directAvailable&&(mode==="direct"||!(cooldown.get(key)>Date.now()))){
+    if((mode==="auto"||mode==="direct")&&directAvailable&&(mode==="direct"||!(cooldown.get(key)>Date.now()))){
       try{
         const local=store==="appgallery"?async url=>(await (localPromise??=localAppGallery(sources,fetcher))).fetch(new Request(url)):null;
         const data=await request(store,path,params,body,fetcher,{direct:true,local});
@@ -147,7 +160,21 @@ function makeStoreRequest(store,opts,sources,fetcher){
         console.warn("  Direct API unavailable; using configured Worker");
       }
     }
-    return request(store,path,params,body,fetcher);
+    const ordered=[...origins.filter(o=>!(originCooldown.get(o)>Date.now())),...origins.filter(o=>originCooldown.get(o)>Date.now())];
+    let lastError;
+    for(let i=0;i<ordered.length;i++){
+      const origin=ordered[i];
+      try{
+        const data=await request(store,path,params,body,fetcher,{origin});
+        originCooldown.delete(origin);return data;
+      }catch(e){
+        lastError=e;
+        if(!transportError(e)||i===ordered.length-1)throw e;
+        originCooldown.set(origin,Date.now()+30000);
+        console.warn(`  Worker ${origin} unavailable; failing over to next mirror`);
+      }
+    }
+    throw lastError||new TransferError("All configured Workers unavailable",502);
   };
 }
 function ruApp(a){return{packageName:a.packageName,name:a.appName||a.name||a.packageName,appId:a.appId,versionName:nonempty(a.versionName),versionCode:safeInt(a.versionCode),size:safeInt(a.fileSize)}}
@@ -158,11 +185,14 @@ function normalizedFile(store,name,url,size,digest,kind="apk"){return{name:safeN
 function normalizedResult(store,app,files,storefront=null,arch=null){if(!app.versionName&&!app.versionCode)throw new TransferError("No confirmed version",422);if(!files.some(f=>f.kind==="apk"))throw new TransferError("No APK files",422);if(new Set(files.map(f=>f.name)).size!==files.length)throw new Error("Duplicate delivery file names");return{store,app,storefront,arch,files,format:files.filter(f=>f.kind==="apk").length>1?"apks":"apk"}}
 function makePlay(sources,opts,fetcher){
   if(!Array.isArray(sources)||sources.length!==3)throw new Error("Google Play runtime is not bundled in this script");
+  const origins=workerOriginsFor("google-play",opts);
   const storage=()=>{const m=new Map();return{getItem:k=>m.get(k)||null,setItem:(k,v)=>m.set(k,v),removeItem:k=>m.delete(k)}};
   class MutationObserver{observe(){}}
-  const ctx=createContext({fetch:fetcher,URL,URLSearchParams,Headers,Request,Response,AbortController,AbortSignal,TextEncoder,TextDecoder,Uint8Array,DOMException,setTimeout,clearTimeout,btoa,atob,crypto:webcrypto,console,MutationObserver,sessionStorage:storage(),localStorage:storage(),location:new URL(ORIGINS["google-play"]),document:{documentElement:{},querySelectorAll:()=>[]}});
-  ctx.window=ctx;for(const [name,source]of sources)runInContext(source,ctx,{filename:name});
+  const ctx=createContext({fetch:fetcher,URL,URLSearchParams,Headers,Request,Response,AbortController,AbortSignal,TextEncoder,TextDecoder,Uint8Array,DOMException,setTimeout,clearTimeout,btoa,atob,crypto:webcrypto,console,MutationObserver,sessionStorage:storage(),localStorage:storage(),location:new URL(origins[0]),document:{documentElement:{},querySelectorAll:()=>[]}});
+  ctx.window=ctx;ctx.PLAY_FALLBACK_WORKERS=origins.slice(1);
+  for(const [name,source]of sources)runInContext(source,ctx,{filename:name});
   ctx.PlayTransport.setProfileOptions({country:opts.country,locale:opts.locale,density:opts.density});
+  if(ctx.PlayTransport.setFallbackOrigins&&origins.length>1)ctx.PlayTransport.setFallbackOrigins(origins.slice(1));
   return{client:ctx.GooglePlayClient,transport:ctx.PlayTransport}
 }
 export function createAdapter(store,opts={},sources=[],fetcher=fetch){
@@ -463,36 +493,57 @@ Node.js 22+ only. Windows, macOS, Linux; no external ZIP tools or npm packages.
   node ${filename} search "app name"
   node ${filename} details PACKAGE
   node ${filename} resolve PACKAGE
+  node ${filename} health [--fallback-worker URL]
 
---file, -f FILE    Read packages (repeatable); # comments, whitespace/comma/semicolon
---output, -o DIR   Output directory (default: current working directory)
---failed          Retry packages from failed-<store>.txt (only present for pending/failed work)
---keep-files      Keep individual APKs and metadata in a .parts folder (opt-in)
---transport MODE  auto (direct-first), direct (no Worker), worker (forced); Google Play metadata requires its authorization transport
---arch PROFILE    Google Play: arm64 (default), armv7, x86_64, x86, tv
---country CC      Google Play: RU, DE, US, GB, IN (default automatic)
---region SERVER   AppGallery: auto, eu, ru, cn, asia (server, not account country)
+--file, -f FILE        Read packages (repeatable); # comments, whitespace/comma/semicolon
+--output, -o DIR       Output directory (default: current working directory)
+--failed               Retry packages from failed-<store>.txt (only present for pending/failed work)
+--keep-files           Keep individual APKs and metadata in a .parts folder (opt-in)
+--transport MODE       auto (direct-first), direct (no Worker), worker (forced), fallback (mirrors first)
+--worker URL           Override primary Worker origin (HTTPS or localhost)
+--fallback-worker URL  Fallback Worker mirror(s) (repeatable or comma-separated; env APK_FAMILY_FALLBACK_WORKERS)
+--arch PROFILE         Google Play: arm64 (default), armv7, x86_64, x86, tv
+--country CC           Google Play: RU, DE, US, GB, IN (default automatic)
+--region SERVER        AppGallery: auto, eu, ru, cn, asia (server, not account country)
 AppGallery also accepts C-IDs and official HTTPS links for details, resolve and download.
---locale LOCALE   Google Play: default ru-RU
---density DPI     Google Play: optional screen density
---help, -h       Show help
+--locale LOCALE        Google Play: default ru-RU
+--density DPI          Google Play: optional screen density
+--help, -h             Show help
 
 Default: one final APK or APKS per package/version/store/profile directly in the current directory. Required OBB assets remain separate. Completed work files are removed; existing legacy directories are not modified.
 Without packages, read a list from stdin (pipe or paste and EOF).
 resolve returns JSON with temporary delivery URLs; do not share or persist them.
 APK ZIP/size/hash verification is not independent publisher signature verification.`}
 export function parseCli(argv){
-  const {values,positionals}=parseArgs({args:argv,allowPositionals:true,options:{help:{type:"boolean",short:"h"},file:{type:"string",short:"f",multiple:true},output:{type:"string",short:"o",default:"."},failed:{type:"boolean"},"keep-files":{type:"boolean"},transport:{type:"string",default:"auto"},arch:{type:"string",default:"arm64"},country:{type:"string",default:""},region:{type:"string",default:"auto"},locale:{type:"string",default:"ru-RU"},density:{type:"string",default:""}}});
-  let command="download",args=[...positionals];if(["download","search","details","resolve"].includes(args[0]))command=args.shift();
-  if(!TRANSPORTS.includes(values.transport))throw new Error("Invalid transport: use auto, direct or worker");
+  const {values,positionals}=parseArgs({args:argv,allowPositionals:true,options:{help:{type:"boolean",short:"h"},file:{type:"string",short:"f",multiple:true},output:{type:"string",short:"o",default:"."},failed:{type:"boolean"},"keep-files":{type:"boolean"},transport:{type:"string",default:"auto"},worker:{type:"string",default:""},"fallback-worker":{type:"string",multiple:true},arch:{type:"string",default:"arm64"},country:{type:"string",default:""},region:{type:"string",default:"auto"},locale:{type:"string",default:"ru-RU"},density:{type:"string",default:""}}});
+  let command="download",args=[...positionals];if(["download","search","details","resolve","health"].includes(args[0]))command=args.shift();
+  if(!TRANSPORTS.includes(values.transport))throw new Error("Invalid transport: use auto, direct, worker or fallback");
+  if(values.worker&&!normalizeWorkerOrigin(values.worker))throw new Error("Invalid --worker origin (must be HTTPS or localhost)");
   values.region=values.region.toLowerCase();if(!["auto","eu","ru","cn","asia"].includes(values.region))throw new Error("Invalid AppGallery regional server");
   values.country=values.country.toUpperCase();if(!ARCHES.includes(values.arch)||!["","RU","DE","US","GB","IN"].includes(values.country)||!/^[a-z]{2}(?:-[A-Z]{2})?$/.test(values.locale)||!/^$|^\d{2,4}$/.test(values.density))throw new Error("Invalid device profile");
   return{command,args,values}
+}
+async function checkHealth(store,values,fetcher=fetch){
+  const origins=workerOriginsFor(store,values);
+  const probes=await Promise.all(origins.map(async origin=>{
+    const started=Date.now();
+    try{
+      const r=await fetcher(`${origin}/api/health`,{headers:{Accept:"application/json"},signal:AbortSignal.timeout(8000)});
+      const latencyMs=Date.now()-started;
+      let data=null;try{data=await r.json()}catch{}
+      return {origin,ok:Boolean(r.ok&&data?.ok===true),status:r.status,latencyMs,data};
+    }catch(e){
+      return {origin,ok:false,status:0,latencyMs:Date.now()-started,error:cleanError(e)};
+    }
+  }));
+  const healthy=probes.find(p=>p.ok);
+  return {store,transport:values.transport,ok:Boolean(healthy),activeOrigin:healthy?.origin||null,probes};
 }
 export async function run(store,sources,argv=process.argv.slice(2),adapterOverride=null){
   try{
     const {command,args,values}=parseCli(argv);
     if(values.help){console.log(help(store));return}
+    if(command==="health"){const report=await checkHealth(store,values);console.log(JSON.stringify(report,null,2));if(!report.ok)process.exitCode=1;return}
     if(store!=="appgallery"&&values.region!=="auto")throw new Error("--region is specific to AppGallery; Google Play uses --country");
     if(store==="appgallery"&&values.country)throw new Error("AppGallery uses --region (server), not --country");
     const adapter=adapterOverride||createAdapter(store,values,sources);

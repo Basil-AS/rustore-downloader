@@ -105,7 +105,7 @@ async function handleApi(request) {
 
   const incoming = new URL(request.url);
   if(incoming.pathname==="/api/v1/apks-part")return relaySplitPart(request,incoming,cors);
-  if(incoming.pathname==="/api/health"&&request.method==="GET"){const headers=new Headers({"Content-Type":"application/json","Cache-Control":"no-store"});applyCors(headers,cors);return new Response(JSON.stringify({ok:true,store:"rustore",upstreamChecked:false,splitPartFallback:true,transportRevision:"direct-first-v1"}),{headers});}
+  if(incoming.pathname==="/api/health"&&request.method==="GET"){const headers=new Headers({"Content-Type":"application/json","Cache-Control":"no-store"});applyCors(headers,cors);return new Response(JSON.stringify({ok:true,store:"rustore",upstreamChecked:false,splitPartFallback:true,transportRevision:"direct-first-v1",resilienceVersion:"2.2.0"}),{headers});}
   const upstreamPath = incoming.pathname.slice(4) || "/";
   if (!ALLOWED_PATHS.some(pattern => pattern.test(upstreamPath))) {
     return jsonError("Endpoint not allowed", 403, cors);
@@ -124,16 +124,33 @@ async function handleApi(request) {
   const contentType = request.headers.get("Content-Type");
   if (contentType) headers.set("Content-Type", contentType);
 
+  const requestBody = request.method === "POST" ? await request.arrayBuffer() : undefined;
+  const maxAttempts = request.method === "GET" || /download-link$/.test(upstreamPath) ? 2 : 1;
   let upstream;
-  try {
-    upstream = await fetch(target.toString(), {
-      method: request.method,
-      headers,
-      body: request.method === "POST" ? await request.arrayBuffer() : undefined,
-      redirect: "manual", signal: AbortSignal.timeout(15000)
-    });
-  } catch {
-    return jsonError("RuStore API unavailable", 502, cors);
+  let timedOut = false;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      upstream = await fetch(target.toString(), {
+        method: request.method,
+        headers,
+        body: requestBody,
+        redirect: "manual",
+        signal: AbortSignal.timeout(15000)
+      });
+      if ([502, 503, 504].includes(upstream.status) && attempt < maxAttempts - 1) {
+        void upstream.body?.cancel().catch(() => {});
+        await new Promise(resolve => setTimeout(resolve, 350));
+        continue;
+      }
+      break;
+    } catch (error) {
+      timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
+      if (attempt < maxAttempts - 1) {
+        await new Promise(resolve => setTimeout(resolve, 350));
+        continue;
+      }
+      return jsonError(timedOut ? "RuStore API timeout" : "RuStore API unavailable", timedOut ? 504 : 502, cors);
+    }
   }
 
   if (upstream.status >= 300 && upstream.status < 400) return jsonError("Unexpected RuStore redirect", 502, cors);
