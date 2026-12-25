@@ -189,23 +189,36 @@ Downloads are saved under the current working directory by default, grouped by p
 The three repositories share `js/family.js`, `tests/family.test.mjs` and `scripts/check-family.mjs`. Keep them byte-identical; coordinate changes in all three PRs. Run `npm run check:family` with sibling checkouts or `npm run check:family -- --remote` after all PRs merge. RuStore main is the canonical shared source. Store-specific APIs and existing deployments remain independent. [Target API contract and rollout](https://github.com/Basil-AS/appgallery-downloader/blob/master/docs/store-family.md).
 
 
-## Downloader Family 2.0 — API и пакетная загрузка
+## Downloader Family 2.2 — API, отказоустойчивость и пакетная загрузка
 
-В веб-интерфейсе нажмите **API и скрипты**. Вкладка API содержит реальные маршруты этого магазина, примеры curl и ограничения протокола. Вкладка «Пакетная загрузка» даёт самостоятельный файл [download_rustore.mjs](https://basil-as.github.io/rustore-downloader/download_rustore.mjs) с общим CLI для всех трёх магазинов. Старое имя `download.mjs` сохранено как идентичный совместимый алиас.
+В веб-интерфейсе нажмите **API и скрипты**:
+- **API** — актуальные маршруты (`/api/health`, `/api/applicationData/apps`, `/api/applicationData/overallInfo/{package}`, `/api/applicationData/v2/download-link`, `/api/applicationData/download-link`, `/api/v1/apks-part`) и примеры `curl`.
+- **Пакетная загрузка** — автономный скрипт [download_rustore.mjs](https://basil-as.github.io/rustore-downloader/download_rustore.mjs) (`download.mjs` сохранён как совместимый алиас).
+- **Транспорт и резерв** — выбор режима отказоустойчивости (`auto` — direct-first + Worker failover, `worker`, `fallback`, `direct`), добавление резервных Cloudflare Worker-зеркал (также через `?worker=https://mirror.example.workers.dev`), живая диагностика узлов и сброс Circuit Breaker.
 
-Требуется только Node.js 22+ (Windows, macOS, Linux). `zip`, `unzip`, Git Bash, WSL и npm-пакеты не нужны. APK проверяются потоково (ZIP/ZIP64, CRC32 и AndroidManifest.xml); APKS собирается средствами Node.js без изменения APK. Файл Google Play включает собственный проверенный браузерный протокол проекта, а не обращается к произвольному стороннему прокси.
+В окне загрузки главная кнопка сразу сохраняет единый финальный файл `<package>-<versionName>-<versionCode>-rustore.apk` или `.apks`, а в раскрываемом меню **«Сырые ссылки и данные магазина»** доступны отдельные файлы CDN RuStore, страница в RuStore и JSON-метаданные.
+
+Требуется только Node.js 22+ (Windows, macOS, Linux). `zip`, `unzip`, Git Bash, WSL и npm-пакеты не нужны. APK проверяются потоково (ZIP/ZIP64, CRC32 и AndroidManifest.xml); APKS собирается средствами Node.js без изменения исходных байтов.
 
 ```bash
 node download_rustore.mjs com.vkontakte.android
 node download_rustore.mjs --file packages.txt
 node download_rustore.mjs --failed
-node download_rustore.mjs search "example"
+node download_rustore.mjs search "ВКонтакте"
 node download_rustore.mjs details com.vkontakte.android
 node download_rustore.mjs resolve com.vkontakte.android
+node download_rustore.mjs health
+node download_rustore.mjs com.vkontakte.android --transport auto --fallback-worker https://mirror.example.workers.dev
 node download_rustore.mjs --help
 ```
 
-Список: по одному package name на строку или через пробел, запятую, точку с запятой; комментарии начинаются с `#`. По умолчанию готовые файлы сохраняются в текущий рабочий каталог: `<package>-<version>-<versionCode>-<store>[-profile].apk` или `.apks`. `--output DIR` меняет каталог. Split APK упаковываются в один APKS без изменения исходных байтов; отдельные части и служебные файлы после успеха удаляются. Обязательные OBB сохраняются отдельно. `--keep-files` оставляет отдельные APK и `delivery.json` в каталоге `.parts` для анализа. `failed-<store>.txt` остаётся только при ошибках или прерывании. При наличии подтверждённых upstream-хешей готовый файл можно переиспользовать; иначе он скачивается заново. Старые каталоги не удаляются автоматически. Команда `resolve` возвращает временные ссылки: не публикуйте их.
+| Параметр CLI | Назначение |
+| --- | --- |
+| `--transport MODE` | `auto` (direct-first + Worker failover), `direct` (только напрямую), `worker` (только Worker + зеркала), `fallback` (зеркала первыми) |
+| `--worker URL` | Переопределить основной Worker origin (HTTPS или `localhost`) |
+| `--fallback-worker URL` | Резервные Worker-зеркала (повторяемый или через запятую; также `APK_FAMILY_FALLBACK_WORKERS`) |
+| `--output, -o DIR` | Каталог сохранения (по умолчанию текущий) |
+| `--keep-files` | Сохранить отдельные APK и `delivery.json` в каталоге `.parts` |
+| `health` | Диагностика доступности и задержки основного и резервных узлов в JSON |
 
-
-Сборка standalone CLI: `node scripts/build-cli.mjs`, контроль актуальности: `node scripts/build-cli.mjs --check`. Общая оболочка и ядро CLI синхронизируются побайтово через `npm run check:family -- --remote`. Browser and CLI regression проверяет desktop/mobile, UI, скачивание скрипта, реальный API и APK. Полную загрузку можно запустить вручную с параметром full.
+Сборка standalone CLI: `node scripts/build-cli.mjs`, контроль актуальности: `node scripts/build-cli.mjs --check`. Общие модули синхронизируются побайтово через `npm run check:family -- --remote`.
