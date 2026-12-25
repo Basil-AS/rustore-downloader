@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FAMILY_VERSION, STORES, escapeHtml, formatBytes, canonicalDownloadName } from "../js/family.js";
+import { FAMILY_VERSION, STORES, escapeHtml, formatBytes, canonicalDownloadName, normalizeRuText, fuzzyTokenMatch } from "../js/family.js";
 
 test("shared family navigation and formatting", () => {
     assert.match(FAMILY_VERSION, /^\d+\.\d+\.\d+$/);
@@ -22,4 +22,10 @@ test("shared family navigation and formatting", () => {
         canonicalDownloadName({ packageName: "com.huawei.smarthome", versionName: "17.0.5.313", versionCode: 2021705313, store: "appgallery", region: "cn", ext: "apk" }),
         "com.huawei.smarthome-17.0.5.313-2021705313-appgallery-cn.apk"
     );
+    assert.equal(normalizeRuText("Перекрёсток «Доставка»"), "перекресток доставка");
+    assert.equal(normalizeRuText("Пeрeкресток"), "перекресток");
+    assert.equal(fuzzyTokenMatch(normalizeRuText("Перекрёсток доставка продуктов"), "перекресток"), true);
+    assert.equal(fuzzyTokenMatch(normalizeRuText("Перекрёсток доставка продуктов"), "перекрестак"), true);
+    assert.equal(fuzzyTokenMatch(normalizeRuText("ВКонтакте: чаты"), "вконтаке"), true);
+    assert.equal(fuzzyTokenMatch(normalizeRuText("ВКонтакте: чаты"), "телеграм"), false);
 });

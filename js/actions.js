@@ -1,5 +1,5 @@
 import {localApksMarkup,bindFilePicker} from "./family-components.js?v=2.1.0";
-import { canonicalDownloadName, formatBytes } from "./family.js";
+import { canonicalDownloadName, formatBytes, normalizeRuText, fuzzyTokenMatch } from "./family.js";
 import { api, PACKAGE_RE, detailsCache, state, dom, $, escapeHtml, formatDate, formatNumber, mergeApp, deduplicateApps } from "./common.js";
 import { setStatus, emptyState, loadingState, showError, cardMarkup, showModal } from "./render.js";
 
@@ -14,7 +14,7 @@ const MAX_PACKAGE_PREFIX_PAGES = 12;
 const transportNote=()=>api.getLastTransport?.()==="direct"?" · напрямую":api.getLastTransport?.()?" · резервный транспорт":"";
 
 function normalizeSearch(value) {
-    return String(value || "").normalize("NFKC").toLocaleLowerCase("ru-RU").trim();
+    return normalizeRuText(value);
 }
 
 function searchTokens(value) {
@@ -36,9 +36,9 @@ function relevanceScore(app, query) {
 
     const tokens = searchTokens(q);
     if (!tokens.length) return 0;
-    const nameHits = tokens.filter(token => name.includes(token)).length;
-    const packageHits = tokens.filter(token => pkg.includes(token)).length;
-    const descriptionHits = tokens.filter(token => description.includes(token)).length;
+    const nameHits = tokens.filter(token => fuzzyTokenMatch(name, token)).length;
+    const packageHits = tokens.filter(token => fuzzyTokenMatch(pkg, token)).length;
+    const descriptionHits = tokens.filter(token => fuzzyTokenMatch(description, token)).length;
     if (nameHits === tokens.length) return 5000 + nameHits * 100;
     if (packageHits === tokens.length) return 4600 + packageHits * 100;
     if (nameHits + packageHits === tokens.length) return 4000 + (nameHits + packageHits) * 100;
@@ -300,10 +300,11 @@ function saveBundle(blob,app){
     link.href=href;link.download=canonicalDownloadName({packageName:app.packageName,versionName:app.versionName,versionCode:app.versionCode,store:"rustore",ext:"apks"});
     document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(href),60000);
 }
-function partFallbackUrl(entry,app){
+function partFallbackUrl(entry,app,fileName=""){
     const u=new URL("https://rustore-downloader.basil-as.workers.dev/api/v1/apks-part");
     if(location.hostname.endsWith(".workers.dev"))u.hostname=location.hostname;
     for(const [k,v]of Object.entries({package:app.packageName,versionCode:app.versionCode,size:entry.size,hash:entry.hash??entry.sha256??""}))u.searchParams.set(k,String(v));
+    if(fileName)u.searchParams.set("name",fileName);
     return u.href;
 }
 async function fetchSplit(entry,app,signal){
@@ -372,7 +373,7 @@ export async function downloadApp(packageName) {
         const list=document.createElement("div");list.className="download-list";
         for(const [index,entry]of entries.entries()){
             const link=document.createElement("a");link.href=entry.url;link.rel="noopener noreferrer";link.download=entries.length===1?finalName:downloadName(entry,index,app);
-            const label=document.createElement("span");label.textContent=entries.length===1?"Скачать APK":"Файл "+(index+1)+(entry.size?" ("+formatBytes(entry.size)+")":"");
+            const label=document.createElement("span");label.textContent=entries.length===1?"Прямой CDN (сырой APK)":"Файл "+(index+1)+(entry.size?" ("+formatBytes(entry.size)+")":"");
             const name=document.createElement("small");name.textContent=entries.length===1?finalName:downloadName(entry,index,app);link.append(label,name);list.append(link);
         }
         content.replaceChildren(summary,desc);
@@ -381,19 +382,27 @@ export async function downloadApp(packageName) {
             controls.innerHTML='<div class="bundle-actions"><button class="button primary" type="button" data-bundle>Скачать APKS</button><button class="button ghost" type="button" data-cancel-bundle hidden>Отмена</button></div><p class="modal-note" role="status" data-bundle-status>Сборка на устройстве. Проверяются версия, package name и splits.</p>'+localApksMarkup();
             content.append(controls);bindBundle(content,app,entries,controller);
         } else {
-            content.append(list);
+            const single=entries[0];
+            const canRelay=api.getTransportMode()!=="direct-only"&&trustedRuStoreCdn(single.url)&&Number.isSafeInteger(Number(single.size))&&Number(single.size)>0&&(single.hash||single.sha256);
+            const primaryWrap=document.createElement("div");primaryWrap.className="bundle-actions";
+            const primaryLink=document.createElement("a");primaryLink.className="button primary";primaryLink.rel="noopener noreferrer";
+            primaryLink.href=canRelay?partFallbackUrl(single,app,finalName):single.url;
+            primaryLink.download=finalName;
+            primaryLink.textContent=`Скачать APK${single.size?" ("+formatBytes(single.size)+")":""}`;
+            primaryWrap.append(primaryLink);
+            content.append(primaryWrap);
         }
         const rawDetails=document.createElement("details");rawDetails.className="family-disclosure family-raw-menu";
         const rawSummary=document.createElement("summary");rawSummary.textContent=entries.length>1?`Сырые ссылки и данные магазина (${entries.length} APK)`:"Сырые ссылки и данные магазина";
         const rawBody=document.createElement("div");rawBody.className="family-raw-body";
-        if(entries.length>1)rawBody.append(list);
+        rawBody.append(list);
         const storeUrl=`https://www.rustore.ru/catalog/app/${encodeURIComponent(app.packageName)}`;
         const storeRow=document.createElement("div");storeRow.className="family-raw-row";
         storeRow.innerHTML=`<div class="family-raw-info"><strong>Страница в RuStore</strong><small>${escapeHtml(storeUrl)}</small></div><div class="family-raw-actions"><a class="button ghost small" href="${escapeHtml(storeUrl)}" target="_blank" rel="noopener noreferrer">Открыть магазин ↗</a></div>`;
         const metaJson=document.createElement("pre");metaJson.className="family-raw-json";
         metaJson.textContent=JSON.stringify({store:"rustore",finalFile:finalName,packageName:app.packageName,appId:app.appId,versionName:app.versionName||null,versionCode:app.versionCode||null,files:entries.map(e=>({url:e.url,size:e.size||null,hash:e.hash||e.sha256||null}))},null,2);
         rawBody.append(storeRow,metaJson);rawDetails.append(rawSummary,rawBody);
-        const note=document.createElement("p");note.className="modal-note";note.textContent="Отдельные APK скачиваются напрямую с CDN RuStore. Ссылки временные.";
+        const note=document.createElement("p");note.className="modal-note";note.textContent="Финальный файл скачивается с именем версии и магазина. Сырые ссылки RuStore CDN — в меню выше.";
         content.append(rawDetails,note);
     } catch (error) { if(!controller.signal.aborted)content.innerHTML = '<p class="modal-error">'+escapeHtml(error.message)+'</p>'; }
 }

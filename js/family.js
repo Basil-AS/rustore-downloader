@@ -36,3 +36,30 @@ export function canonicalDownloadName({ packageName, versionName, versionCode, s
     const cleanExt = String(ext || "apk").replace(/^\.+/, "").toLowerCase() || "apk";
     return `${parts.join("-")}.${cleanExt}`;
 }
+const LATIN_LOOKALIKES = Object.freeze({ a:"а", c:"с", e:"е", h:"н", k:"к", m:"м", o:"о", p:"р", t:"т", x:"х", y:"у" });
+export function normalizeRuText(value = "") {
+    const base = String(value ?? "").normalize("NFKC").toLocaleLowerCase("ru-RU").replaceAll("ё", "е");
+    const fixed = base.replace(/[\p{L}\p{N}]+/gu, word =>
+        /[а-я]/.test(word) ? word.replace(/[acehkmoptxy]/g, ch => LATIN_LOOKALIKES[ch] || ch) : word
+    );
+    return fixed.replace(/[«»"'„“”]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function damerauAtMostOne(a, b) {
+    if (a === b) return true;
+    const la = a.length, lb = b.length;
+    if (Math.abs(la - lb) > 1) return false;
+    let i = 0;
+    while (i < la && i < lb && a[i] === b[i]) i++;
+    if (la === lb) {
+        if (i + 1 < la && a[i] === b[i + 1] && a[i + 1] === b[i]) return a.slice(i + 2) === b.slice(i + 2);
+        return a.slice(i + 1) === b.slice(i + 1);
+    }
+    return la > lb ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+export function fuzzyTokenMatch(haystackText, needle) {
+    if (!needle) return false;
+    if (haystackText.includes(needle)) return true;
+    if (needle.length < 4) return false;
+    const words = haystackText.split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 3);
+    return words.some(word => damerauAtMostOne(word, needle) || (word.length > needle.length && damerauAtMostOne(word.slice(0, needle.length), needle)));
+}

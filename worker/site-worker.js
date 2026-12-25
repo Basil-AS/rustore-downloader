@@ -52,11 +52,14 @@ function trustedPartUrl(value){
 async function relaySplitPart(request,incoming,cors){
   if(!cors||request.method!=="GET")return jsonError("Origin or method not allowed",403,cors);
   const pkg=incoming.searchParams.get("package")||"",version=Number(incoming.searchParams.get("versionCode")),size=Number(incoming.searchParams.get("size")),hash=incoming.searchParams.get("hash")||"";
+  const rawName=String(incoming.searchParams.get("name")||"").trim();
+  const safeFile=rawName?rawName.replace(/[^A-Za-z0-9._-]/g,"_").slice(0,160):"";
   if(!/^([A-Za-z][A-Za-z0-9_]*\.)+[A-Za-z][A-Za-z0-9_]*$/.test(pkg)||pkg.length>255||!Number.isSafeInteger(version)||version<=0||!Number.isSafeInteger(size)||size<=0||size>MAX_PART_BYTES||!/^[A-Za-z0-9+/_=-]{8,128}$/.test(hash))return jsonError("Invalid split identity",400,cors);
   try{
     const headers={Accept:"application/json",ruStoreVerCode:FALLBACK_VERSION_CODE};
     const get=async(path,body)=>{
-      const r=await fetch(RUSTORE_ORIGIN+path,{method:body?"POST":"GET",headers:{...headers,...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined,redirect:"error",signal:AbortSignal.timeout(15000)});
+      const r=await fetch(RUSTORE_ORIGIN+path,{method:body?"POST":"GET",headers:{...headers,...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined,redirect:"manual",signal:AbortSignal.timeout(15000)});
+      if(r.status>=300&&r.status<400){void r.body?.cancel().catch(()=>{});throw new Error("Unexpected RuStore redirect")}
       if(!r.ok){const e=new Error("RuStore API HTTP "+r.status);e.status=r.status;void r.body?.cancel().catch(()=>{});throw e}
       const d=await r.json();if(d?.code!=="OK"||!d.body)throw new Error("RuStore did not confirm delivery");
       return d.body;
@@ -65,7 +68,7 @@ async function relaySplitPart(request,incoming,cors){
     if(app.packageName!==pkg||!app.appId||app.versionCode&&Number(app.versionCode)!==version)return jsonError("App version or identity changed",409,cors);
     const d=await get("/applicationData/v2/download-link",{appId:app.appId,firstInstall:true,mobileServices:["GMS","HMS"],supportedAbis:["arm64-v8a","armeabi-v7a","x86_64","x86"],screenDensity:640,supportedLocales:["ru_RU","en_US"],sdkVersion:35,withoutSplits:false,signatureFingerprint:null});
     const rows=d.downloadUrls;
-    if(Number(d.versionCode)!==version||!Array.isArray(rows)||rows.length<2||rows.length>32||rows.some(f=>!trustedPartUrl(f?.url)||!Number.isSafeInteger(Number(f.size))||Number(f.size)<=0)||rows.reduce((n,f)=>n+Number(f.size),0)>MAX_PART_BYTES)return jsonError("Split delivery changed or exceeds browser limit",409,cors);
+    if(Number(d.versionCode)!==version||!Array.isArray(rows)||rows.length<1||rows.length>32||rows.some(f=>!trustedPartUrl(f?.url)||!Number.isSafeInteger(Number(f.size))||Number(f.size)<=0)||rows.reduce((n,f)=>n+Number(f.size),0)>MAX_PART_BYTES)return jsonError("Split delivery changed or exceeds browser limit",409,cors);
     const matches=rows.filter(f=>String(f.hash??f.sha256??"")===hash&&Number(f.size)===size);
     if(matches.length!==1)return jsonError("Split identity no longer matches",409,cors);
     let url=matches[0].url,upstream;
@@ -83,7 +86,9 @@ async function relaySplitPart(request,incoming,cors){
     if(length&&Number(length)!==size){void upstream.body.cancel().catch(()=>{});return jsonError("CDN size mismatch",409,cors)}
     let count=0;
     const stream=upstream.body.pipeThrough(new TransformStream({transform(chunk,controller){count+=chunk.byteLength;if(count>size)throw new Error("CDN size mismatch");controller.enqueue(chunk)},flush(){if(count!==size)throw new Error("Incomplete APK")}}));
-    return new Response(stream,{headers:{"Content-Type":"application/vnd.android.package-archive","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",...cors}});
+    const respHeaders={"Content-Type":"application/vnd.android.package-archive","Content-Length":String(size),"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",...cors};
+    if(safeFile&&safeFile.toLowerCase().endsWith(".apk"))respHeaders["Content-Disposition"]=`attachment; filename="${safeFile}"`;
+    return new Response(stream,{headers:respHeaders});
   }catch(e){return jsonError("RuStore split delivery unavailable",[401,403,404,429].includes(e.status)?e.status:502,cors)}
 }
 async function handleApi(request) {
