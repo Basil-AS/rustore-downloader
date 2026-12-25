@@ -1,10 +1,10 @@
-import {localApksMarkup,bindFilePicker} from "./family-components.js?v=2.1.0";
+import {localApksMarkup,bindFilePicker} from "./family-components.js?v=2.3.2";
 import { canonicalDownloadName, formatBytes, normalizeRuText, fuzzyTokenMatch } from "./family.js";
 import { readStreamWithProgress, triggerBlobDownload, createProgressWidget } from "./family-apks.js";
 import { api, PACKAGE_RE, detailsCache, state, dom, $, escapeHtml, formatDate, formatNumber, mergeApp, deduplicateApps } from "./common.js";
 import { setStatus, emptyState, loadingState, showError, cardMarkup, showModal } from "./render.js";
 
-import { buildApks, readApkResponse, trustedRuStoreCdn, MAX_APKS_BYTES } from "./apks.js?v=20261209-3";
+import { buildApks, readApkResponse, trustedRuStoreCdn, MAX_APKS_BYTES } from "./apks.js?v=2.3.2";
 let activeDownload=null;
 const PACKAGE_PREFIX_RE = /^[a-zA-Z][\w]*(?:\.[\w]+)+\.$/;
 const PACKAGE_LIKE_RE = /^[a-zA-Z][\w]*(?:\.[\w]*)+$/;
@@ -301,9 +301,15 @@ function saveBundle(blob,app){
     link.href=href;link.download=canonicalDownloadName({packageName:app.packageName,versionName:app.versionName,versionCode:app.versionCode,store:"rustore",ext:"apks"});
     document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(href),60000);
 }
-function partFallbackUrl(entry,app,fileName=""){
-    const u=new URL("https://rustore-downloader.basil-as.workers.dev/api/v1/apks-part");
-    if(location.hostname.endsWith(".workers.dev"))u.hostname=location.hostname;
+function partRelayOrigins(){
+    const primary=location.hostname.endsWith(".workers.dev")?location.origin:"https://rustore-downloader.basil-as.workers.dev";
+    const fallbacks=typeof api.getFallbackOrigins==="function"?api.getFallbackOrigins():[];
+    const pref=typeof api.getTransportMode==="function"?api.getTransportMode():"";
+    const ordered=pref==="fallback-worker"?[...fallbacks,primary]:[primary,...fallbacks];
+    return [...new Set(ordered.filter(Boolean))];
+}
+function partFallbackUrl(entry,app,fileName="",origin=partRelayOrigins()[0]){
+    const u=new URL("/api/v1/apks-part",origin);
     for(const [k,v]of Object.entries({package:app.packageName,versionCode:app.versionCode,size:entry.size,hash:entry.hash??entry.sha256??""}))u.searchParams.set(k,String(v));
     if(fileName)u.searchParams.set("name",fileName);
     return u.href;
@@ -311,12 +317,35 @@ function partFallbackUrl(entry,app,fileName=""){
 async function fetchSplit(entry,app,signal,onBytes){
     if(!trustedRuStoreCdn(entry.url))throw new Error("Неподтверждённый CDN; используйте CLI");
     const size=Number(entry.size),deadline=()=>AbortSignal.any([signal,AbortSignal.timeout(600000)]);
-    const read=async(url)=>readStreamWithProgress(await fetch(url,{signal:deadline(),credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer"}),{expectedSize:size,signal,onProgress:loaded=>onBytes?.(loaded)});
-    // static.rustore.ru does not emit CORS headers for browser fetch; use the verified Worker relay directly unless direct-only is forced.
-    if(api.getTransportMode()!=="direct-only"&&(entry.hash||entry.sha256)){
-        return {blob:await read(partFallbackUrl(entry,app)),via:"Worker APKS relay"};
+    const read=async(url)=>{
+        onBytes?.(0);
+        const resp=await fetch(url,{signal:deadline(),credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer"});
+        return readStreamWithProgress(resp,{expectedSize:size,signal,onProgress:loaded=>onBytes?.(loaded)});
+    };
+    const mode=api.getTransportMode();
+    const candidates=[];
+    if(mode!=="direct-only"&&(entry.hash||entry.sha256)){
+        for(const origin of partRelayOrigins()){
+            candidates.push({url:partFallbackUrl(entry,app,"",origin),via:"Worker APKS relay"});
+        }
     }
-    return {blob:await read(entry.url),via:"Прямой CDN"};
+    candidates.push({url:entry.url,via:"Прямой CDN"});
+    let lastError=null;
+    for(let idx=0;idx<candidates.length;idx++){
+        const c=candidates[idx];
+        const attempts=c.via==="Прямой CDN"?1:2;
+        for(let attempt=0;attempt<attempts;attempt++){
+            signal.throwIfAborted();
+            try{
+                return {blob:await read(c.url),via:c.via};
+            }catch(err){
+                if(signal.aborted)throw err;
+                lastError=err;
+                if(attempt+1<attempts)await new Promise(r=>setTimeout(r,350));
+            }
+        }
+    }
+    throw lastError||new Error("Не удалось скачать часть APK");
 }
 function bindBundle(content,app,entries,controller,finalName){
     const button=content.querySelector("[data-bundle]"),cancel=content.querySelector("[data-cancel-bundle]"),status=content.querySelector("[data-bundle-status]");
