@@ -312,14 +312,11 @@ async function fetchSplit(entry,app,signal,onBytes){
     if(!trustedRuStoreCdn(entry.url))throw new Error("Неподтверждённый CDN; используйте CLI");
     const size=Number(entry.size),deadline=()=>AbortSignal.any([signal,AbortSignal.timeout(600000)]);
     const read=async(url)=>readStreamWithProgress(await fetch(url,{signal:deadline(),credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer"}),{expectedSize:size,signal,onProgress:loaded=>onBytes?.(loaded)});
-    try{return {blob:await read(entry.url),via:"Прямой CDN"}}
-    catch(e){
-        signal.throwIfAborted();
-        if(api.getTransportMode()==="direct-only"||e.status&&e.status<500||!(e instanceof TypeError)&&!e.status&&e.name!=="TimeoutError")throw e;
-        if(!entry.hash&&!entry.sha256)throw new Error("CDN не разрешает чтение; используйте CLI или локальную сборку");
-        onBytes?.(0);
-        return {blob:await read(partFallbackUrl(entry,app)),via:"Резервный Worker"};
+    // static.rustore.ru does not emit CORS headers for browser fetch; use the verified Worker relay directly unless direct-only is forced.
+    if(api.getTransportMode()!=="direct-only"&&(entry.hash||entry.sha256)){
+        return {blob:await read(partFallbackUrl(entry,app)),via:"Worker APKS relay"};
     }
+    return {blob:await read(entry.url),via:"Прямой CDN"};
 }
 function bindBundle(content,app,entries,controller,finalName){
     const button=content.querySelector("[data-bundle]"),cancel=content.querySelector("[data-cancel-bundle]"),status=content.querySelector("[data-bundle-status]");
@@ -337,13 +334,15 @@ function bindBundle(content,app,entries,controller,finalName){
             if(!blobs){
                 blobs=Array(entries.length);
                 const loadedPerPart=new Array(entries.length).fill(0);
-                let next=0,done=0,lastVia="";
+                // Fetch smallest parts first so progress and part counters advance immediately.
+                const order=entries.map((e,idx)=>({idx,size:Number(e.size)||0})).sort((a,b)=>a.size-b.size).map(x=>x.idx);
+                let cursor=0,done=0,lastVia="Worker APKS relay";
                 widget.start(`Загрузка ${entries.length} APK для сборки APKS…`);
                 status.textContent="Скачиваем части APK в браузер…";
                 await Promise.all(Array.from({length:Math.min(2,entries.length)},async()=>{
-                    while(next<entries.length){
+                    while(cursor<order.length){
                         signal.throwIfAborted();
-                        const i=next++;
+                        const i=order[cursor++];
                         const res=await fetchSplit(entries[i],app,signal,loaded=>{
                             loadedPerPart[i]=loaded;
                             widget.update({label:`Загрузка частей: ${done}/${entries.length}`,loaded:loadedPerPart.reduce((a,b)=>a+b,0),total:totalBytes,detail:lastVia});
@@ -404,40 +403,18 @@ export async function downloadApp(packageName) {
         content.replaceChildren(summary,desc);
         if(entries.length>1){
             const controls=document.createElement("div");
-            controls.innerHTML='<div class="bundle-actions"><button class="button primary" type="button" data-bundle>Скачать APKS</button><button class="button ghost" type="button" data-cancel-bundle hidden>Отмена</button></div><p class="modal-note" role="status" data-bundle-status>Сборка на устройстве. Проверяются версия, package name и splits.</p>'+localApksMarkup();
+            controls.innerHTML='<div class="bundle-actions"><button class="button primary" type="button" data-bundle>Скачать APKS</button><button class="button ghost" type="button" data-cancel-bundle hidden>Отмена</button></div><p class="modal-note" role="status" data-bundle-status>Сборка в браузере. Проверяются версия, package name и splits.</p>'+localApksMarkup();
             content.append(controls);bindBundle(content,app,entries,controller,finalName);
         } else {
             const single=entries[0];
             const canRelay=api.getTransportMode()!=="direct-only"&&trustedRuStoreCdn(single.url)&&Number.isSafeInteger(Number(single.size))&&Number(single.size)>0&&(single.hash||single.sha256);
-            const fallbackHref=canRelay?partFallbackUrl(single,app,finalName):single.url;
             const primaryWrap=document.createElement("div");primaryWrap.className="bundle-actions";
-            const primaryBtn=document.createElement("button");primaryBtn.className="button primary";primaryBtn.type="button";
-            primaryBtn.textContent=`Скачать APK${single.size?" ("+formatBytes(single.size)+")":""}`;
-            const singleStatus=document.createElement("p");singleStatus.className="modal-note";singleStatus.setAttribute("role","status");
-            singleStatus.textContent="Сначала пробуем напрямую в браузере (без нагрузки на Worker), при CORS — резервный поток с точным именем.";
-            primaryBtn.addEventListener("click",async()=>{
-                primaryBtn.disabled=true;
-                singleStatus.textContent="Проверяем прямой доступ CDN в браузере…";
-                try{
-                    const directAllowed=api.getTransportMode()!=="worker"&&trustedRuStoreCdn(single.url)&&(!single.size||Number(single.size)<=MAX_APKS_BYTES);
-                    if(directAllowed){
-                        const resp=await fetch(single.url,{credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(600000)])});
-                        if(resp.ok){
-                            const blob=await resp.blob();
-                            const href=URL.createObjectURL(blob),a=document.createElement("a");
-                            a.href=href;a.download=finalName;document.body.append(a);a.click();a.remove();
-                            setTimeout(()=>URL.revokeObjectURL(href),60000);
-                            singleStatus.textContent="Скачано напрямую в браузере: "+finalName;
-                            return;
-                        }
-                    }
-                }catch(e){if(controller.signal.aborted)return;}
-                finally{primaryBtn.disabled=false;}
-                singleStatus.textContent=canRelay?"CDN закрыт по CORS — запускаем загрузку с точным именем через резервный Worker…":"Запускаем прямую загрузку с CDN RuStore…";
-                const a=document.createElement("a");a.href=fallbackHref;a.rel="noopener noreferrer";a.download=finalName;document.body.append(a);a.click();a.remove();
-            });
-            primaryWrap.append(primaryBtn);
-            content.append(primaryWrap,singleStatus);
+            const primaryLink=document.createElement("a");primaryLink.className="button primary";primaryLink.rel="noopener noreferrer";
+            primaryLink.href=canRelay?partFallbackUrl(single,app,finalName):single.url;
+            primaryLink.download=finalName;
+            primaryLink.textContent=`Скачать APK${single.size?" ("+formatBytes(single.size)+")":""}`;
+            primaryWrap.append(primaryLink);
+            content.append(primaryWrap);
         }
         const rawDetails=document.createElement("details");rawDetails.className="family-disclosure family-raw-menu";
         const rawSummary=document.createElement("summary");rawSummary.textContent=entries.length>1?`Сырые ссылки и данные магазина (${entries.length} APK)`:"Сырые ссылки и данные магазина";

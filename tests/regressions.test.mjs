@@ -71,6 +71,7 @@ test("split relay uses only a verified current RuStore delivery, never a caller 
   const request=new Request(path,{headers:{Origin:"https://basil-as.github.io"}});
   const result=await worker.fetch(request,{});assert.equal(result.status,200);assert.deepEqual([...new Uint8Array(await result.arrayBuffer())],[80,75,3,4]);assert.equal(calls.length,3);
   const mismatch=await worker.fetch(new Request(path.replace("versionCode=12","versionCode=13"),{headers:{Origin:"https://basil-as.github.io"}}),{});assert.equal(mismatch.status,409);
+  const sameOrigin=await worker.fetch(new Request(path+"&name=com.example.app-1.0-12-rustore.apk"),{});assert.equal(sameOrigin.status,200);assert.match(sameOrigin.headers.get("content-disposition")||"",/com\.example\.app-1\.0-12-rustore\.apk/);
   const denied=await worker.fetch(new Request(path,{headers:{Origin:"https://evil.example"}}),{});assert.equal(denied.status,403);
  }finally{globalThis.fetch=old}
 });

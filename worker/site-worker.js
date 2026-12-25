@@ -50,7 +50,8 @@ function trustedPartUrl(value){
   try{const u=new URL(value);return u.protocol==="https:"&&!u.username&&!u.password&&!u.port&&["static.rustore.ru","cdn.rustore.ru"].includes(u.hostname)}catch{return false}
 }
 async function relaySplitPart(request,incoming,cors){
-  if(!cors||request.method!=="GET")return jsonError("Origin or method not allowed",403,cors);
+  const origin=request.headers.get("Origin")||"";
+  if((origin&&!cors)||request.method!=="GET")return jsonError("Origin or method not allowed",403,cors);
   const pkg=incoming.searchParams.get("package")||"",version=Number(incoming.searchParams.get("versionCode")),size=Number(incoming.searchParams.get("size")),hash=incoming.searchParams.get("hash")||"";
   const rawName=String(incoming.searchParams.get("name")||"").trim();
   const safeFile=rawName?rawName.replace(/[^A-Za-z0-9._-]/g,"_").slice(0,160):"";
@@ -110,7 +111,7 @@ async function handleApi(request) {
 
   const incoming = new URL(request.url);
   if(incoming.pathname==="/api/v1/apks-part")return relaySplitPart(request,incoming,cors);
-  if(incoming.pathname==="/api/health"&&request.method==="GET"){const headers=new Headers({"Content-Type":"application/json","Cache-Control":"no-store"});applyCors(headers,cors);return new Response(JSON.stringify({ok:true,store:"rustore",upstreamChecked:false,splitPartFallback:true,transportRevision:"direct-first-v1",resilienceVersion:"2.3.0"}),{headers});}
+  if(incoming.pathname==="/api/health"&&request.method==="GET"){const headers=new Headers({"Content-Type":"application/json","Cache-Control":"no-store"});applyCors(headers,cors);return new Response(JSON.stringify({ok:true,store:"rustore",upstreamChecked:false,splitPartFallback:true,transportRevision:"direct-first-v1",resilienceVersion:"2.3.1"}),{headers});}
   const upstreamPath = incoming.pathname.slice(4) || "/";
   if (!ALLOWED_PATHS.some(pattern => pattern.test(upstreamPath))) {
     return jsonError("Endpoint not allowed", 403, cors);

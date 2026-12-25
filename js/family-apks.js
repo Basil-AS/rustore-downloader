@@ -218,7 +218,7 @@ export function createProgressWidget(container) {
             const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000);
             const speed = loaded > 0 ? `${formatBytes(loaded / elapsedSec)}/с` : "";
             const bytesText = total > 0
-                ? `${formatBytes(loaded)} / ${formatBytes(total)}`
+                ? `${loaded > 0 ? formatBytes(loaded) : "0 Б"} / ${formatBytes(total)}`
                 : (loaded > 0 ? formatBytes(loaded) : "");
             metaEl.textContent = [bytesText, speed, detail].filter(Boolean).join(" · ");
         },
