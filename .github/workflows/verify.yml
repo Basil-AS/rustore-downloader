@@ -145,16 +145,22 @@ jobs:
           });
 
           vm.runInContext(fs.readFileSync('api-patch.js', 'utf8'), context, { filename: 'api-patch.js' });
-          assert.equal(window.RuStoreApi.getTransportMode(), 'direct-first');
+          assert.equal(window.RuStoreApi.getTransportMode(), 'github-pages-via-cloudflare');
           assert.equal(window.RuStoreApi.isConfigured(), true);
           const result = await window.RuStoreApi.search('VK');
           assert.equal(result.code, 'OK');
-          assert.equal(calls.length, 2);
-          assert.match(calls[0].url, /^https:\/\/backapi\.rustore\.ru\/applicationData\/apps\?/);
-          assert.match(calls[1].url, /^https:\/\/rustore-downloader\.basil-as\.workers\.dev\/api\/applicationData\/apps\?/);
+          assert.equal(calls.length, 1);
+          assert.match(calls[0].url, /^https:\/\/rustore-downloader\.basil-as\.workers\.dev\/api\/applicationData\/apps\?/);
           assert.match(calls[0].url, /pageSize=12/);
           assert.equal(new Headers(calls[0].init.headers).get('ruStoreVerCode'), '110802');
           assert.equal(calls.some(call => call.url.includes('/rustore-info/new-version')), false);
+          window.RuStoreApi.setTransportPreference('direct');
+          assert.equal(window.RuStoreApi.getTransportMode(), 'direct-first');
+          const result2 = await window.RuStoreApi.search('Sber');
+          assert.equal(result2.code, 'OK');
+          assert.equal(calls.length, 3);
+          assert.match(calls[1].url, /^https:\/\/backapi\.rustore\.ru\/applicationData\/apps\?/);
+          assert.match(calls[2].url, /^https:\/\/rustore-downloader\.basil-as\.workers\.dev\/api\/applicationData\/apps\?/);
           console.log('GitHub Pages -> Cloudflare efficient transport: OK');
           NODE
 
