@@ -4,10 +4,11 @@
 
 **Поиск приложений RuStore по названию или package name и получение прямых оригинальных ссылок на APK.**
 
-[![Cloudflare Pages](https://img.shields.io/badge/Deploy-Cloudflare_Pages-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://dash.cloudflare.com/)
-[![Vanilla JavaScript](https://img.shields.io/badge/Vanilla_JavaScript-F7DF1E?style=for-the-badge&logo=javascript&logoColor=111)](https://github.com/Basil-AS/rustore-downloader)
+[![Release](https://img.shields.io/github/v/release/Basil-AS/rustore-downloader?style=for-the-badge)](https://github.com/Basil-AS/rustore-downloader/releases/latest)
+[![Cloudflare Workers](https://img.shields.io/badge/Deploy-Cloudflare_Workers-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://dash.cloudflare.com/)
 [![MIT License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](./LICENSE)
 [![Verify web app](https://github.com/Basil-AS/rustore-downloader/actions/workflows/verify.yml/badge.svg)](https://github.com/Basil-AS/rustore-downloader/actions/workflows/verify.yml)
+[![Browser & CLI](https://github.com/Basil-AS/rustore-downloader/actions/workflows/ui-smoke.yml/badge.svg)](https://github.com/Basil-AS/rustore-downloader/actions/workflows/ui-smoke.yml)
 
 </div>
 

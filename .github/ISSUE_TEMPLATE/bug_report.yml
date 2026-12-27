@@ -1,0 +1,32 @@
+name: Сообщить об ошибке / Bug Report
+description: Сообщить о сбое в веб-интерфейсе, Cloudflare Worker или CLI
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Компонент
+      options:
+        - Веб-интерфейс (GitHub Pages)
+        - Веб-интерфейс (workers.dev)
+        - Cloudflare Worker API
+        - Консольный скрипт (CLI)
+    validations:
+      required: true
+  - type: input
+    id: package
+    attributes:
+      label: Package name / запрос
+      placeholder: com.example.app
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание проблемы и шаги воспроизведения
+      placeholder: Что вы делали, какая ошибка появилась (без личных токенов и IP)?
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Среда (браузер / ОС / версия Node.js)
+      placeholder: Chrome 131 / Linux / Node.js 22

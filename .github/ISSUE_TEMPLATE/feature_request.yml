@@ -1,0 +1,16 @@
+name: Предложение по улучшению / Feature Request
+description: Предложить новую возможность для RuStore APK Downloader
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Что нужно добавить или улучшить
+      placeholder: Опишите задачу и ожидаемый результат
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Контекст использования
+      placeholder: Веб-интерфейс, API или пакетная загрузка через CLI
