@@ -1,4 +1,4 @@
-import {cardMarkup as sharedCard,emptyMarkup,loadingMarkup,errorMarkup,setStatus as sharedStatus} from "./family-components.js?v=2.4.0";
+import {cardMarkup as sharedCard,emptyMarkup,loadingMarkup,errorMarkup,setStatus as sharedStatus} from "./family-components.js?v=2.4.1";
 import { $, dom, state, escapeHtml, formatFileSize, formatDate, formatNumber, androidVersion } from "./common.js";
 
 export function setStatus(text,kind="neutral"){sharedStatus(dom.apiStatus,text,kind)}

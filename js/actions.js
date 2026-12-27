@@ -1,10 +1,10 @@
-import {localApksMarkup,bindFilePicker} from "./family-components.js?v=2.4.0";
+import {localApksMarkup,bindFilePicker} from "./family-components.js?v=2.4.1";
 import { canonicalDownloadName, formatBytes, normalizeRuText, fuzzyTokenMatch } from "./family.js";
 import { readStreamWithProgress, triggerBlobDownload, createProgressWidget } from "./family-apks.js";
 import { api, PACKAGE_RE, detailsCache, state, dom, $, escapeHtml, formatDate, formatNumber, mergeApp, deduplicateApps } from "./common.js";
 import { setStatus, emptyState, loadingState, showError, cardMarkup, showModal } from "./render.js";
 
-import { buildApks, readApkResponse, trustedRuStoreCdn, MAX_APKS_BYTES } from "./apks.js?v=2.4.0";
+import { buildApks, readApkResponse, trustedRuStoreCdn, MAX_APKS_BYTES } from "./apks.js?v=2.4.1";
 let activeDownload=null;
 const PACKAGE_PREFIX_RE = /^[a-zA-Z][\w]*(?:\.[\w]+)+\.$/;
 const PACKAGE_LIKE_RE = /^[a-zA-Z][\w]*(?:\.[\w]*)+$/;

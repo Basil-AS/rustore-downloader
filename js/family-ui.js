@@ -25,25 +25,65 @@ function dialog(config){
   if(config.repo==="appgallery-downloader")cli.append(make("h3","Региональный сервер AppGallery"),code(`node ${cliFile} ${config.sample} --region cn`),make("p","Выбор сервера: auto, eu, ru, cn, asia. Фактический storefront определяется Huawei; для повторной загрузки используйте тот же --region."));
   const list=make("ul");for(const txt of ["Пакеты через пробел, запятую, точку с запятой или новую строку; комментарии #.","По умолчанию: один APK или APKS в текущем каталоге, пакет и версия в имени файла. --output DIR меняет каталог. --keep-files сохраняет отдельные APK и метаданные.","Временный файл, возобновление при подтверждённой идентичности, повторные попытки, контроль ZIP и размера.","--fallback-worker URL задаёт резервные Worker-зеркала для автоматического переключения; failed-<store>.txt остаётся только при ошибках."])list.append(make("li",txt));cli.append(list);
   const storeKey=config.repo.replace(/-downloader$/,"");
-  const modeOptions=[["auto","Авто (Worker → резерв → браузер)"],["direct","Браузер → Worker (fallback)"],["worker","Только Worker"],["fallback","Зеркала первыми"]];
+  const modeOptions=[
+    ["auto","Авто (Worker → резерв → браузер)"],
+    ["direct","Браузер → Worker (при сбое)"],
+    ["worker","Только Worker"],
+    ["fallback","Зеркала первыми"]
+  ];
+  const quickModes=[
+    ["auto","Авто","Worker → зеркала → браузер (автоадаптация)",'<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'],
+    ["direct","Браузер","Сначала напрямую в браузере, при сбое — Worker (удобно без VPN в РФ)",'<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/><path d="M3 12h18M12 3a14.5 14.5 0 0 0 0 18M12 3a14.5 14.5 0 0 1 0 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'],
+    ["worker","Worker","Только Cloudflare Worker и резервные зеркала",'<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="14" width="18" height="6" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M7 7h.01M7 17h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>']
+  ];
+  const slidersSvg='<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="16" cy="7" r="2" stroke="currentColor" stroke-width="1.8"/><circle cx="8" cy="17" r="2" stroke="currentColor" stroke-width="1.8"/></svg>';
+  const infoSvg='<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/><path d="M12 11v5M12 8h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
   const modeSelect=make("select",null,"family-transport-select");modeSelect.id="familyTransportMode";modeSelect.setAttribute("aria-label","Режим транспорта");
   for(const [val,label] of modeOptions){const opt=make("option",label);opt.value=val;modeSelect.append(opt)}
   const fallbackInput=make("textarea",null,"family-transport-textarea");fallbackInput.id="familyFallbackOrigins";fallbackInput.rows=3;fallbackInput.placeholder="https://mirror-1.workers.dev\nhttps://mirror-2.workers.dev";
   const netStatus=make("pre","Нажмите «Проверить узлы» для диагностики.","family-probe-log");netStatus.id="familyTransportStatus";
   const readCtrl=()=>globalThis.ApkFamilyTransport||null;
   const readMode=()=>{const ctrl=readCtrl();if(ctrl?.getMode)return ctrl.getMode()||"auto";try{return localStorage.getItem(`apk-family:${storeKey}:mode`)||"auto"}catch{return"auto"}};
-  const applyMode=(nextMode,fallbacksText)=>{const ctrl=readCtrl();if(ctrl){ctrl.setMode?.(nextMode);if(fallbacksText!=null)ctrl.setFallbacks?.(fallbacksText);if(storeKey==="rustore"&&window.RuStoreApi?.setTransportPreference){window.RuStoreApi.setTransportPreference(nextMode)}}else{try{localStorage.setItem(`apk-family:${storeKey}:mode`,nextMode);if(fallbacksText!=null)localStorage.setItem(`apk-family:${storeKey}:fallbacks`,String(fallbacksText).trim())}catch{}}modeSelect.value=nextMode;const quick=document.querySelector("#familyModeQuick");if(quick&&quick.value!==nextMode)quick.value=nextMode};
-  const syncNetUi=()=>{const ctrl=readCtrl();modeSelect.value=readMode();if(!ctrl){try{fallbackInput.value=localStorage.getItem(`apk-family:${storeKey}:fallbacks`)||""}catch{}return}fallbackInput.value=(ctrl.getFallbacks?.()||[]).join("\n")};
+  const syncQuickBar=activeMode=>{
+    for(const b of document.querySelectorAll(".family-mode-seg")){
+      const isCurrent=b.dataset.mode===activeMode;
+      b.setAttribute("aria-pressed",String(isCurrent));
+      b.classList.toggle("is-active",isCurrent);
+    }
+    const cfg=document.querySelector(".family-mode-cfg");
+    if(cfg){
+      const hasMirrors=Boolean(readCtrl()?.getFallbacks?.()?.length);
+      cfg.classList.toggle("is-accent",activeMode==="fallback"||hasMirrors);
+    }
+  };
+  const applyMode=(nextMode,fallbacksText)=>{
+    const ctrl=readCtrl();
+    if(ctrl){
+      ctrl.setMode?.(nextMode);
+      if(fallbacksText!=null)ctrl.setFallbacks?.(fallbacksText);
+      if(storeKey==="rustore"&&window.RuStoreApi?.setTransportPreference){window.RuStoreApi.setTransportPreference(nextMode)}
+    }else{
+      try{
+        localStorage.setItem(`apk-family:${storeKey}:mode`,nextMode);
+        if(fallbacksText!=null)localStorage.setItem(`apk-family:${storeKey}:fallbacks`,String(fallbacksText).trim());
+      }catch{}
+    }
+    modeSelect.value=nextMode;
+    syncQuickBar(nextMode);
+  };
+  const syncNetUi=()=>{const ctrl=readCtrl();const cur=readMode();modeSelect.value=cur;syncQuickBar(cur);if(!ctrl){try{fallbackInput.value=localStorage.getItem(`apk-family:${storeKey}:fallbacks`)||""}catch{}return}fallbackInput.value=(ctrl.getFallbacks?.()||[]).join("\n")};
   const saveNet=()=>{applyMode(modeSelect.value,fallbackInput.value);netStatus.textContent=`Сохранено: режим=${modeSelect.value}`};
   const probeNet=async()=>{netStatus.textContent="Проверка узлов…";const ctrl=readCtrl();if(ctrl?.probeOrigins){const rows=await ctrl.probeOrigins();netStatus.textContent=rows.map(r=>`${r.ok?"OK":"FAIL"} ${r.origin} (HTTP ${r.status||0}, ${r.latencyMs}ms)`).join("\n")||"Нет узлов";return}const started=Date.now();try{const r=await fetch(config.api+"/api/health",{cache:"no-store",signal:AbortSignal.timeout(6000)});netStatus.textContent=`${r.ok?"OK":"FAIL"} ${config.api} (HTTP ${r.status}, ${Date.now()-started}ms)`}catch{netStatus.textContent=`FAIL ${config.api} (unreachable)`}};
   const resetNet=()=>{readCtrl()?.reset?.();netStatus.textContent="Кэш маршрутов и circuit breaker сброшены."};
   const netActions=make("div",null,"family-dialog-actions");
   netActions.append(button("Сохранить",saveNet,"button primary"),button("Проверить узлы",probeNet,"family-btn"),button("Сбросить кэш",resetNet,"family-btn"));
-  net.append(make("h3","Режим отказоустойчивости"),make("p","По умолчанию используется Cloudflare Worker с автоматическим откатом на резервные зеркала и прямой доступ. В режиме «Браузер → Worker» сначала пробуется прямой запрос, а при любом сбое сразу подключается Worker."),modeSelect,make("h3","Резервные Worker-зеркала (HTTPS)"),fallbackInput,netActions,netStatus);
+  const cfHint=make("div",null,"family-net-hint");
+  cfHint.innerHTML=`${infoSvg}<span>Серверные узлы работают на Cloudflare Workers и без VPN из РФ могут открываться нестабильно. В режиме «Авто» при недоступности Worker клиент автоматически переходит на резервные зеркала или прямой доступ из браузера.</span>`;
+  net.append(make("h3","Режим отказоустойчивости"),make("p","По умолчанию используется Cloudflare Worker с автоматическим откатом на резервные зеркала и прямой доступ. В режиме «Браузер» сначала пробуется прямой запрос, а при любом сбое сразу подключается Worker."),modeSelect,cfHint,make("h3","Резервные Worker-зеркала (HTTPS)"),fallbackInput,netActions,netStatus);
   netTab.addEventListener("click",syncNetUi);
   d.append(h,tabs,api,cli,net);document.body.append(d);switchTab("api");d.addEventListener("click",e=>{if(e.target===d){const rect=d.getBoundingClientRect();if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)d.close()}});
   d._openTransport=()=>{switchTab("net");syncNetUi();if(!d.open)d.showModal()};
-  d._applyMode=applyMode;d._readMode=readMode;d._modeOptions=modeOptions;
+  d._applyMode=applyMode;d._readMode=readMode;d._quickModes=quickModes;d._slidersSvg=slidersSvg;d._syncQuickBar=syncQuickBar;
   return d
 }
 export function initFamily(){
@@ -53,17 +93,40 @@ export function initFamily(){
   if(!["auto","light","dark"].includes(pref))pref="auto";apply();theme.addEventListener("click",()=>{pref=root.dataset.theme==="dark"?"light":"dark";try{localStorage.setItem("apk-family-theme",pref)}catch{}apply()});media.addEventListener("change",apply);
   const d=dialog(config),trigger=document.querySelector("#familyToolsButton");trigger.addEventListener("click",()=>d.showModal());d.addEventListener("close",()=>trigger.focus());
   const titleBar=document.querySelector(".family-title");
-  if(titleBar&&!titleBar.querySelector(".family-mode-bar")){
-    const bar=make("div",null,"family-mode-bar");
-    const lbl=make("label","Режим","family-mode-label");lbl.htmlFor="familyModeQuick";
-    const quick=make("select",null,"family-mode-select");quick.id="familyModeQuick";quick.setAttribute("aria-label","Режим транспорта");
-    for(const [val,label] of d._modeOptions){const opt=make("option",label);opt.value=val;quick.append(opt)}
-    quick.value=d._readMode();
-    quick.addEventListener("change",()=>d._applyMode(quick.value));
-    const cfgBtn=button("⚙",()=>d._openTransport(),"family-mode-cfg");
-    cfgBtn.setAttribute("aria-label","Настроить резервные зеркала и проверить узлы");cfgBtn.title="Резервные Worker-зеркала и диагностика";
-    bar.append(lbl,quick,cfgBtn);
-    titleBar.append(bar);
+  if(titleBar&&!titleBar.querySelector(".family-mode-wrap")){
+    const wrap=make("div",null,"family-mode-wrap");
+    const bar=make("div",null,"family-mode-bar");bar.setAttribute("role","group");bar.setAttribute("aria-label","Режим подключения");
+    for(const [val,label,tip,svg] of d._quickModes){
+      const b=make("button",null,"family-mode-seg");b.type="button";b.dataset.mode=val;b.title=tip;
+      b.innerHTML=`${svg}<span>${label}</span>`;
+      b.addEventListener("click",()=>d._applyMode(val));
+      bar.append(b);
+    }
+    const sep=make("span",null,"family-mode-sep");sep.setAttribute("aria-hidden","true");
+    const cfgBtn=make("button",null,"family-mode-cfg");cfgBtn.type="button";
+    cfgBtn.innerHTML=d._slidersSvg;
+    cfgBtn.setAttribute("aria-label","Настроить резервные зеркала и проверить узлы");
+    cfgBtn.title="Зеркала и диагностика (Cloudflare без VPN в РФ может требовать резерв)";
+    cfgBtn.addEventListener("click",()=>d._openTransport());
+    bar.append(sep,cfgBtn);
+    const note=make("span","Cloudflare Worker · автооткат при сбое","family-mode-note");
+    note.id="familyModeNote";
+    wrap.append(bar,note);
+    titleBar.append(wrap);
+    d._syncQuickBar(d._readMode());
+    // Lightweight passive check: if Cloudflare Worker is blocked/unreachable (e.g. RF without VPN), adapt immediately and inform cleanly.
+    const ctrl=globalThis.ApkFamilyTransport;
+    if(ctrl?.probeOrigins&&d._readMode()==="auto"){
+      ctrl.probeOrigins().then(rows=>{
+        const ok=rows.find(r=>r.ok);
+        if(!ok){
+          note.textContent=store==="rustore"
+            ?"Worker недоступен (возможна блокировка Cloudflare без VPN) — автопереход на браузер"
+            :"Cloudflare Worker недоступен — нужен VPN или зеркало (⚙)";
+          note.dataset.state="warn";
+        }
+      }).catch(()=>{});
+    }
   }
   const footer=document.querySelector(".site-footer p");
   if(footer&&!footer.querySelector(".family-version-badge,.footer-version")){
