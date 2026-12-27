@@ -169,4 +169,10 @@ select{appearance:none;-webkit-appearance:none;color:var(--text);background:var(
 .family-progress[data-state=done] .family-progress-bar{background:var(--success)}
 .family-progress[data-state=error] .family-progress-bar{background:var(--danger)}
 .family-progress-meta{font:12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--muted);overflow-wrap:anywhere}
-
+.family-mode-bar{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-width:0;padding:4px 6px 4px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.family-mode-label{font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap}
+.family-mode-select{min-width:0;max-width:250px;height:30px;padding:0 8px;border:1px solid transparent;border-radius:7px;background:var(--surface-soft);color:var(--text);font:600 12px/1.2 inherit;cursor:pointer}
+.family-mode-select:focus{outline:none;border-color:var(--primary)}
+.family-mode-cfg{width:30px;height:30px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:7px;background:var(--surface-soft);color:var(--muted);font-size:14px;cursor:pointer;flex:none}
+.family-mode-cfg:hover{color:var(--primary);border-color:var(--primary)}
+@media(max-width:560px){.family-mode-bar{width:100%}.family-mode-select{flex:1;max-width:none}}

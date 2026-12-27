@@ -133,27 +133,22 @@
     }
     function getTransportMode() {
         const pref = transportPreference();
-        if(pref!=="worker"&&pref!=="fallback")return pref==="direct"?"direct-only":"direct-first";
-        if(pref==="fallback"&&getFallbackOrigins().length)return "fallback-worker";
+        if (pref === "direct") return "direct-first";
+        if (pref === "fallback" && getFallbackOrigins().length) return "fallback-worker";
         const platform = sameOriginPlatform();
         if (platform) return platform;
         if (isGitHubPages()) return "github-pages-via-cloudflare";
         if (customProxyTemplate()) return "custom-worker";
         if (corsProxyKey()) return "corsproxy-key";
-        return "unconfigured";
+        return "direct-first";
     }
 
     function transportCandidates(targetUrl, versionCode, method) {
-        const target=new URL(targetUrl);
-        if(target.origin!==RUSTORE_ORIGIN)throw new Error("Untrusted RuStore API origin");
-        const preference=transportPreference();
-        // Cool down a failing endpoint family, not the entire store. The
-        // exact metadata path may have different CORS behavior from search.
-        const group=method+" "+target.pathname.replace(/(\/(?:overallInfo|allAppVersionWhatsNew))\/[^/]+$/,"$1/:id");
-        const candidates = [];
-        if(preference!=="worker"&&preference!=="fallback"&&(preference==="direct"||!(directCooldown.get(group)>Date.now())))
-            candidates.push({name:"direct",url:target.href,forwardVersionHeader:true,group});
-        if(preference==="direct")return candidates;
+        const target = new URL(targetUrl);
+        if (target.origin !== RUSTORE_ORIGIN) throw new Error("Untrusted RuStore API origin");
+        const preference = transportPreference();
+        const group = method + " " + target.pathname.replace(/(\/(?:overallInfo|allAppVersionWhatsNew))\/[^/]+$/, "$1/:id");
+        const directCandidate = { name: "direct", url: target.href, forwardVersionHeader: true, group };
         const apiPath = apiPathFromTarget(targetUrl);
         const workerList = [];
         const fallbacks = getFallbackOrigins();
@@ -173,10 +168,11 @@
         }
         const healthyWorkers = workerList.filter(item => !(workerCooldown.get(item.origin) > Date.now()));
         const coolingWorkers = workerList.filter(item => workerCooldown.get(item.origin) > Date.now());
-        candidates.push(...healthyWorkers, ...coolingWorkers);
+        const orderedWorkers = [...healthyWorkers, ...coolingWorkers];
 
         const custom = customProxyTemplate();
-        if (custom) candidates.push({ name: "custom-worker", url: customProxyUrl(custom, targetUrl), forwardVersionHeader: false });
+        const extras = [];
+        if (custom) extras.push({ name: "custom-worker", url: customProxyUrl(custom, targetUrl), forwardVersionHeader: false });
 
         const key = corsProxyKey();
         if (key) {
@@ -185,23 +181,38 @@
             proxy.searchParams.set("url", targetUrl);
             proxy.searchParams.append("reqHeaders", `ruStoreVerCode:${versionCode}`);
             proxy.searchParams.append("reqHeaders", "Accept:application/json");
-            candidates.push({ name: "corsproxy-key", url: proxy.toString(), forwardVersionHeader: false });
+            extras.push({ name: "corsproxy-key", url: proxy.toString(), forwardVersionHeader: false });
         }
-        if(!candidates.length&&preference==="auto")candidates.push({name:"direct",url:target.href,forwardVersionHeader:true,group});
+
+        const candidates = [];
+        const allowDirect = preference !== "worker";
+        const directHealthy = !(directCooldown.get(group) > Date.now());
+        if (preference === "direct") {
+            // Browser-first with automatic fallback to Worker if direct fails
+            if (directHealthy) candidates.push(directCandidate);
+            candidates.push(...orderedWorkers, ...extras);
+            if (!directHealthy) candidates.push(directCandidate);
+        } else {
+            // Worker-first (auto / worker / fallback) with automatic fallback to direct browser API if Workers fail
+            candidates.push(...orderedWorkers, ...extras);
+            if (allowDirect) candidates.push(directCandidate);
+        }
         return candidates;
     }
 
     async function rawProxyFetch(targetUrl, init = {}, { versionCode = FALLBACK_VERSION_CODE, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
         const safeInit = init || {};
         safeInit.signal?.throwIfAborted();
-        const candidates = transportCandidates(targetUrl, versionCode, String(safeInit.method||"GET").toUpperCase());
+        const candidates = transportCandidates(targetUrl, versionCode, String(safeInit.method || "GET").toUpperCase());
         if (candidates.length === 0) throw new Error(NO_TRANSPORT_MESSAGE);
         let lastError;
 
-        for (const candidate of candidates) {
+        for (let idx = 0; idx < candidates.length; idx++) {
+            const candidate = candidates[idx];
+            const hasMore = idx < candidates.length - 1;
             safeInit.signal?.throwIfAborted();
             const timeoutController = new AbortController();
-            const timeout = setTimeout(() => timeoutController.abort(), candidate.name==="direct"?Math.min(timeoutMs,DIRECT_TIMEOUT_MS):timeoutMs);
+            const timeout = setTimeout(() => timeoutController.abort(), candidate.name === "direct" ? Math.min(timeoutMs, DIRECT_TIMEOUT_MS) : timeoutMs);
             try {
                 const headers = new Headers(safeInit.headers || {});
                 if (!headers.has("Accept")) headers.set("Accept", "application/json");
@@ -214,20 +225,18 @@
                     referrerPolicy: "no-referrer",
                     credentials: "omit"
                 });
-                if (RETRYABLE_WORKER_HTTP.has(response.status)) {
+                if (RETRYABLE_WORKER_HTTP.has(response.status) || (candidate.name === "direct" && response.status === 403 && hasMore)) {
                     void response.body?.cancel().catch(() => {});
                     lastError = new Error(`${candidate.name}: HTTP ${response.status}`);
-                    lastError.status=response.status;
-                    if(candidate.group)directCooldown.set(candidate.group,Date.now()+DIRECT_COOLDOWN_MS);
-                    if(candidate.origin)workerCooldown.set(candidate.origin,Date.now()+DIRECT_COOLDOWN_MS);
+                    lastError.status = response.status;
+                    if (candidate.group) directCooldown.set(candidate.group, Date.now() + DIRECT_COOLDOWN_MS);
+                    if (candidate.origin) workerCooldown.set(candidate.origin, Date.now() + DIRECT_COOLDOWN_MS);
                     continue;
                 }
-                // Respect authorization, not-found and rate-limit responses.
-                // Never try another transport to circumvent them.
-                if([401,403,429].includes(response.status)){
-                    void response.body?.cancel().catch(()=>{});
-                    const error=new Error(`RuStore HTTP ${response.status}`);
-                    error.status=response.status;throw error;
+                if ([401, 403, 429].includes(response.status)) {
+                    void response.body?.cancel().catch(() => {});
+                    const error = new Error(`RuStore HTTP ${response.status}`);
+                    error.status = response.status; throw error;
                 }
                 const body=await response.text();
                 let data;

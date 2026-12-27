@@ -1,10 +1,10 @@
-import {localApksMarkup,bindFilePicker} from "./family-components.js?v=2.3.2";
+import {localApksMarkup,bindFilePicker} from "./family-components.js?v=2.4.0";
 import { canonicalDownloadName, formatBytes, normalizeRuText, fuzzyTokenMatch } from "./family.js";
 import { readStreamWithProgress, triggerBlobDownload, createProgressWidget } from "./family-apks.js";
 import { api, PACKAGE_RE, detailsCache, state, dom, $, escapeHtml, formatDate, formatNumber, mergeApp, deduplicateApps } from "./common.js";
 import { setStatus, emptyState, loadingState, showError, cardMarkup, showModal } from "./render.js";
 
-import { buildApks, readApkResponse, trustedRuStoreCdn, MAX_APKS_BYTES } from "./apks.js?v=2.3.2";
+import { buildApks, readApkResponse, trustedRuStoreCdn, MAX_APKS_BYTES } from "./apks.js?v=2.4.0";
 let activeDownload=null;
 const PACKAGE_PREFIX_RE = /^[a-zA-Z][\w]*(?:\.[\w]+)+\.$/;
 const PACKAGE_LIKE_RE = /^[a-zA-Z][\w]*(?:\.[\w]*)+$/;
@@ -316,20 +316,19 @@ function partFallbackUrl(entry,app,fileName="",origin=partRelayOrigins()[0]){
 }
 async function fetchSplit(entry,app,signal,onBytes){
     if(!trustedRuStoreCdn(entry.url))throw new Error("Неподтверждённый CDN; используйте CLI");
-    const size=Number(entry.size),deadline=()=>AbortSignal.any([signal,AbortSignal.timeout(600000)]);
-    const read=async(url)=>{
+    const size=Number(entry.size),deadline=(ms=600000)=>AbortSignal.any([signal,AbortSignal.timeout(ms)]);
+    const read=async(url,connectMs=600000)=>{
         onBytes?.(0);
-        const resp=await fetch(url,{signal:deadline(),credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer"});
+        const resp=await fetch(url,{signal:deadline(connectMs),credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer"});
         return readStreamWithProgress(resp,{expectedSize:size,signal,onProgress:loaded=>onBytes?.(loaded)});
     };
-    const mode=api.getTransportMode();
-    const candidates=[];
-    if(mode!=="direct-only"&&(entry.hash||entry.sha256)){
-        for(const origin of partRelayOrigins()){
-            candidates.push({url:partFallbackUrl(entry,app,"",origin),via:"Worker APKS relay"});
-        }
-    }
-    candidates.push({url:entry.url,via:"Прямой CDN"});
+    const pref=typeof api.getTransportPreference==="function"?api.getTransportPreference():"auto";
+    const canRelay=Boolean(entry.hash||entry.sha256);
+    const workerCandidates=canRelay?partRelayOrigins().map(origin=>({url:partFallbackUrl(entry,app,"",origin),via:"Worker APKS relay",connectMs:600000})):[];
+    const directCandidate={url:entry.url,via:"Прямой CDN",connectMs:4000};
+    const candidates=pref==="direct"
+        ?[directCandidate,...workerCandidates]
+        :(pref==="worker"?workerCandidates:[...workerCandidates,directCandidate]);
     let lastError=null;
     for(let idx=0;idx<candidates.length;idx++){
         const c=candidates[idx];
@@ -337,7 +336,7 @@ async function fetchSplit(entry,app,signal,onBytes){
         for(let attempt=0;attempt<attempts;attempt++){
             signal.throwIfAborted();
             try{
-                return {blob:await read(c.url),via:c.via};
+                return {blob:await read(c.url,c.connectMs),via:c.via};
             }catch(err){
                 if(signal.aborted)throw err;
                 lastError=err;
@@ -436,7 +435,7 @@ export async function downloadApp(packageName) {
             content.append(controls);bindBundle(content,app,entries,controller,finalName);
         } else {
             const single=entries[0];
-            const canRelay=api.getTransportMode()!=="direct-only"&&trustedRuStoreCdn(single.url)&&Number.isSafeInteger(Number(single.size))&&Number(single.size)>0&&(single.hash||single.sha256);
+            const canRelay=(typeof api.getTransportPreference==="function"?api.getTransportPreference():"auto")!=="direct"&&trustedRuStoreCdn(single.url)&&Number.isSafeInteger(Number(single.size))&&Number(single.size)>0&&(single.hash||single.sha256);
             const primaryWrap=document.createElement("div");primaryWrap.className="download-list";
             const primaryLink=document.createElement("a");primaryLink.rel="noopener noreferrer";
             primaryLink.href=canRelay?partFallbackUrl(single,app,finalName):single.url;

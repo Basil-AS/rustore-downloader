@@ -25,20 +25,26 @@ function dialog(config){
   if(config.repo==="appgallery-downloader")cli.append(make("h3","Региональный сервер AppGallery"),code(`node ${cliFile} ${config.sample} --region cn`),make("p","Выбор сервера: auto, eu, ru, cn, asia. Фактический storefront определяется Huawei; для повторной загрузки используйте тот же --region."));
   const list=make("ul");for(const txt of ["Пакеты через пробел, запятую, точку с запятой или новую строку; комментарии #.","По умолчанию: один APK или APKS в текущем каталоге, пакет и версия в имени файла. --output DIR меняет каталог. --keep-files сохраняет отдельные APK и метаданные.","Временный файл, возобновление при подтверждённой идентичности, повторные попытки, контроль ZIP и размера.","--fallback-worker URL задаёт резервные Worker-зеркала для автоматического переключения; failed-<store>.txt остаётся только при ошибках."])list.append(make("li",txt));cli.append(list);
   const storeKey=config.repo.replace(/-downloader$/,"");
+  const modeOptions=[["auto","Авто (Worker → резерв → браузер)"],["direct","Браузер → Worker (fallback)"],["worker","Только Worker"],["fallback","Зеркала первыми"]];
   const modeSelect=make("select",null,"family-transport-select");modeSelect.id="familyTransportMode";modeSelect.setAttribute("aria-label","Режим транспорта");
-  for(const [val,label] of [["auto","Авто (полный автомат с резервированием)"],["worker","Только Worker (основной + зеркала)"],["fallback","Резервные зеркала первыми"],["direct","Напрямую (где поддерживается)"]]){const opt=make("option",label);opt.value=val;modeSelect.append(opt)}
+  for(const [val,label] of modeOptions){const opt=make("option",label);opt.value=val;modeSelect.append(opt)}
   const fallbackInput=make("textarea",null,"family-transport-textarea");fallbackInput.id="familyFallbackOrigins";fallbackInput.rows=3;fallbackInput.placeholder="https://mirror-1.workers.dev\nhttps://mirror-2.workers.dev";
   const netStatus=make("pre","Нажмите «Проверить узлы» для диагностики.","family-probe-log");netStatus.id="familyTransportStatus";
   const readCtrl=()=>globalThis.ApkFamilyTransport||null;
-  const syncNetUi=()=>{const ctrl=readCtrl();if(!ctrl){try{modeSelect.value=localStorage.getItem(`apk-family:${storeKey}:mode`)||"auto";fallbackInput.value=localStorage.getItem(`apk-family:${storeKey}:fallbacks`)||""}catch{}return}modeSelect.value=ctrl.getMode?.()||"auto";fallbackInput.value=(ctrl.getFallbacks?.()||[]).join("\n")};
-  const saveNet=()=>{const ctrl=readCtrl();if(ctrl){ctrl.setMode?.(modeSelect.value);ctrl.setFallbacks?.(fallbackInput.value);if(storeKey==="rustore"&&window.RuStoreApi?.setTransportPreference){window.RuStoreApi.setTransportPreference(modeSelect.value)}}else{try{localStorage.setItem(`apk-family:${storeKey}:mode`,modeSelect.value);localStorage.setItem(`apk-family:${storeKey}:fallbacks`,fallbackInput.value.trim())}catch{}}netStatus.textContent=`Сохранено: режим=${modeSelect.value}`};
+  const readMode=()=>{const ctrl=readCtrl();if(ctrl?.getMode)return ctrl.getMode()||"auto";try{return localStorage.getItem(`apk-family:${storeKey}:mode`)||"auto"}catch{return"auto"}};
+  const applyMode=(nextMode,fallbacksText)=>{const ctrl=readCtrl();if(ctrl){ctrl.setMode?.(nextMode);if(fallbacksText!=null)ctrl.setFallbacks?.(fallbacksText);if(storeKey==="rustore"&&window.RuStoreApi?.setTransportPreference){window.RuStoreApi.setTransportPreference(nextMode)}}else{try{localStorage.setItem(`apk-family:${storeKey}:mode`,nextMode);if(fallbacksText!=null)localStorage.setItem(`apk-family:${storeKey}:fallbacks`,String(fallbacksText).trim())}catch{}}modeSelect.value=nextMode;const quick=document.querySelector("#familyModeQuick");if(quick&&quick.value!==nextMode)quick.value=nextMode};
+  const syncNetUi=()=>{const ctrl=readCtrl();modeSelect.value=readMode();if(!ctrl){try{fallbackInput.value=localStorage.getItem(`apk-family:${storeKey}:fallbacks`)||""}catch{}return}fallbackInput.value=(ctrl.getFallbacks?.()||[]).join("\n")};
+  const saveNet=()=>{applyMode(modeSelect.value,fallbackInput.value);netStatus.textContent=`Сохранено: режим=${modeSelect.value}`};
   const probeNet=async()=>{netStatus.textContent="Проверка узлов…";const ctrl=readCtrl();if(ctrl?.probeOrigins){const rows=await ctrl.probeOrigins();netStatus.textContent=rows.map(r=>`${r.ok?"OK":"FAIL"} ${r.origin} (HTTP ${r.status||0}, ${r.latencyMs}ms)`).join("\n")||"Нет узлов";return}const started=Date.now();try{const r=await fetch(config.api+"/api/health",{cache:"no-store",signal:AbortSignal.timeout(6000)});netStatus.textContent=`${r.ok?"OK":"FAIL"} ${config.api} (HTTP ${r.status}, ${Date.now()-started}ms)`}catch{netStatus.textContent=`FAIL ${config.api} (unreachable)`}};
   const resetNet=()=>{readCtrl()?.reset?.();netStatus.textContent="Кэш маршрутов и circuit breaker сброшены."};
   const netActions=make("div",null,"family-dialog-actions");
   netActions.append(button("Сохранить",saveNet,"button primary"),button("Проверить узлы",probeNet,"family-btn"),button("Сбросить кэш",resetNet,"family-btn"));
-  net.append(make("h3","Режим отказоустойчивости"),make("p","Автоматическое переключение между прямым доступом, основным Cloudflare Worker и резервными зеркалами с защитой circuit breaker."),modeSelect,make("h3","Резервные Worker-зеркала (HTTPS)"),fallbackInput,netActions,netStatus);
+  net.append(make("h3","Режим отказоустойчивости"),make("p","По умолчанию используется Cloudflare Worker с автоматическим откатом на резервные зеркала и прямой доступ. В режиме «Браузер → Worker» сначала пробуется прямой запрос, а при любом сбое сразу подключается Worker."),modeSelect,make("h3","Резервные Worker-зеркала (HTTPS)"),fallbackInput,netActions,netStatus);
   netTab.addEventListener("click",syncNetUi);
-  d.append(h,tabs,api,cli,net);document.body.append(d);switchTab("api");d.addEventListener("click",e=>{if(e.target===d){const rect=d.getBoundingClientRect();if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)d.close()}});return d
+  d.append(h,tabs,api,cli,net);document.body.append(d);switchTab("api");d.addEventListener("click",e=>{if(e.target===d){const rect=d.getBoundingClientRect();if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)d.close()}});
+  d._openTransport=()=>{switchTab("net");syncNetUi();if(!d.open)d.showModal()};
+  d._applyMode=applyMode;d._readMode=readMode;d._modeOptions=modeOptions;
+  return d
 }
 export function initFamily(){
   const root=document.documentElement,store=root.dataset.store,config=CONFIG[store];if(!config)return;
@@ -46,6 +52,19 @@ export function initFamily(){
   const apply=()=>{const mode=pref==="auto"?(media.matches?"dark":"light"):pref;root.dataset.theme=mode;theme.textContent=mode==="dark"?"☀":"☾";theme.setAttribute("aria-label",`Тема: ${pref==="auto"?"системная":pref==="dark"?"тёмная":"светлая"}. Переключить`);theme.title=theme.getAttribute("aria-label")};
   if(!["auto","light","dark"].includes(pref))pref="auto";apply();theme.addEventListener("click",()=>{pref=root.dataset.theme==="dark"?"light":"dark";try{localStorage.setItem("apk-family-theme",pref)}catch{}apply()});media.addEventListener("change",apply);
   const d=dialog(config),trigger=document.querySelector("#familyToolsButton");trigger.addEventListener("click",()=>d.showModal());d.addEventListener("close",()=>trigger.focus());
+  const titleBar=document.querySelector(".family-title");
+  if(titleBar&&!titleBar.querySelector(".family-mode-bar")){
+    const bar=make("div",null,"family-mode-bar");
+    const lbl=make("label","Режим","family-mode-label");lbl.htmlFor="familyModeQuick";
+    const quick=make("select",null,"family-mode-select");quick.id="familyModeQuick";quick.setAttribute("aria-label","Режим транспорта");
+    for(const [val,label] of d._modeOptions){const opt=make("option",label);opt.value=val;quick.append(opt)}
+    quick.value=d._readMode();
+    quick.addEventListener("change",()=>d._applyMode(quick.value));
+    const cfgBtn=button("⚙",()=>d._openTransport(),"family-mode-cfg");
+    cfgBtn.setAttribute("aria-label","Настроить резервные зеркала и проверить узлы");cfgBtn.title="Резервные Worker-зеркала и диагностика";
+    bar.append(lbl,quick,cfgBtn);
+    titleBar.append(bar);
+  }
   const footer=document.querySelector(".site-footer p");
   if(footer&&!footer.querySelector(".family-version-badge,.footer-version")){
     const badge=make("span",`v${FAMILY_VERSION}`,"family-version-badge");
