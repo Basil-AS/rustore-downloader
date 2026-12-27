@@ -189,3 +189,28 @@ select{appearance:none;-webkit-appearance:none;color:var(--text);background:var(
 .family-net-hint svg{width:15px;height:15px;flex:none;margin-top:1px;color:var(--primary)}
 @media(max-width:680px){.family-mode-wrap{align-items:flex-start;width:100%}.family-mode-note{text-align:left;max-width:none}}
 @media(max-width:420px){.family-mode-bar{width:100%}.family-mode-seg{flex:1 1 0;min-width:0;padding:0 6px;font-size:11.5px;gap:4px}.family-mode-seg svg{width:13px;height:13px}}
+
+/* v2.5.0 UI/UX Pro Max polish: custom select chevrons, segmented dialog tabs, horizontal card actions, focus-visible & micro-interactions */
+select:not([multiple]){appearance:none;-webkit-appearance:none;padding-right:30px!important;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;background-size:14px 14px;cursor:pointer;transition:border-color .15s ease,box-shadow .15s ease}
+select:not([multiple]):hover{border-color:var(--primary)}
+:root[data-theme=dark] select:not([multiple]){background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")}
+.family-tabs{display:inline-flex;align-items:center;gap:2px;padding:3px;border:1px solid var(--line);border-radius:11px;background:var(--surface-soft);max-width:100%;overflow-x:auto}
+.family-tabs [role=tab]{border:0;border-radius:8px;background:transparent;color:var(--muted);min-height:32px;padding:0 12px;font-size:13px;font-weight:600;transition:background .15s ease,color .15s ease,box-shadow .15s ease}
+.family-tabs [role=tab]:hover{color:var(--text)}
+.family-tabs [role=tab][aria-selected=true]{background:var(--surface);color:var(--text);box-shadow:0 1px 2px rgb(15 23 42/.08),0 0 0 1px color-mix(in srgb,var(--line) 80%,transparent)}
+.family-dialog:focus,.family-dialog button:focus:not(:focus-visible){outline:none;box-shadow:none}
+button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.app-card{transition:border-color .15s ease,box-shadow .15s ease}
+.app-card:hover{border-color:color-mix(in srgb,var(--primary) 42%,var(--line))}
+.button,.primary-action,.download-btn,.family-btn,.example-chip{transition:background .15s ease,border-color .15s ease,color .15s ease,transform .08s ease}
+.button:active,.primary-action:active,.download-btn:active{transform:translateY(.5px)}
+.family-disclosure>summary{transition:background .15s ease,color .15s ease}
+.family-disclosure>summary:hover{background:color-mix(in srgb,var(--surface-soft) 70%,var(--surface))}
+#appCard .family-app-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px 20px;padding:12px 14px;border:1px solid var(--line);border-radius:11px;background:var(--surface-soft)}
+#appCard .family-app-meta>div{display:grid;gap:2px;min-width:0}
+#appCard .family-app-meta dt{font-size:11.5px;color:var(--muted)}
+#appCard .family-app-meta dd{margin:0;font-size:13.5px;font-weight:600;color:var(--text);overflow-wrap:anywhere}
+#appCard .family-app-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px}
+@keyframes familyPopIn{from{opacity:0;transform:translateY(6px) scale(.99)}to{opacity:1;transform:none}}
+.family-dialog[open],.modal.show .modal-content{animation:familyPopIn .16s ease-out}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.001ms!important;transition-duration:.001ms!important}}

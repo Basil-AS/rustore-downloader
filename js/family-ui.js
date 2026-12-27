@@ -40,10 +40,16 @@ function dialog(config){
   const infoSvg='<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/><path d="M12 11v5M12 8h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
   const modeSelect=make("select",null,"family-transport-select");modeSelect.id="familyTransportMode";modeSelect.setAttribute("aria-label","Режим транспорта");
   for(const [val,label] of modeOptions){const opt=make("option",label);opt.value=val;modeSelect.append(opt)}
-  const fallbackInput=make("textarea",null,"family-transport-textarea");fallbackInput.id="familyFallbackOrigins";fallbackInput.rows=3;fallbackInput.placeholder="https://mirror-1.workers.dev\nhttps://mirror-2.workers.dev";
+  const fallbackInput=make("textarea",null,"family-transport-textarea");fallbackInput.id="familyFallbackOrigins";fallbackInput.setAttribute("aria-label","Резервные Worker-зеркала (HTTPS)");fallbackInput.rows=3;fallbackInput.placeholder="https://mirror-1.workers.dev\nhttps://mirror-2.workers.dev";
   const netStatus=make("pre","Нажмите «Проверить узлы» для диагностики.","family-probe-log");netStatus.id="familyTransportStatus";
   const readCtrl=()=>globalThis.ApkFamilyTransport||null;
   const readMode=()=>{const ctrl=readCtrl();if(ctrl?.getMode)return ctrl.getMode()||"auto";try{return localStorage.getItem(`apk-family:${storeKey}:mode`)||"auto"}catch{return"auto"}};
+  const modeNoteText={
+    auto:"Cloudflare Worker · автооткат при сбое",
+    direct:"Браузер → Worker при сбое (удобно без VPN)",
+    worker:"Только Cloudflare Worker + зеркала",
+    fallback:"Резервные зеркала первыми → Worker"
+  };
   const syncQuickBar=activeMode=>{
     for(const b of document.querySelectorAll(".family-mode-seg")){
       const isCurrent=b.dataset.mode===activeMode;
@@ -54,6 +60,10 @@ function dialog(config){
     if(cfg){
       const hasMirrors=Boolean(readCtrl()?.getFallbacks?.()?.length);
       cfg.classList.toggle("is-accent",activeMode==="fallback"||hasMirrors);
+    }
+    const note=document.querySelector("#familyModeNote");
+    if(note&&note.dataset.state!=="warn"){
+      note.textContent=modeNoteText[activeMode]||modeNoteText.auto;
     }
   };
   const applyMode=(nextMode,fallbacksText)=>{
